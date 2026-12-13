@@ -354,6 +354,10 @@ async def _send_images(
             files.append(discord.File(io.BytesIO(data), filename=filename))
         except Exception:  # noqa: BLE001 - one bad file must not block the reply
             continue
+    if files and bool(getattr(ctx.settings, "IMAGE_REPLY_SILENT", True)):
+        # Same rule as chat: fetched images are the whole reply.
+        await interaction.followup.send(files=files)
+        return
     lines = []
     for item in result.get("attached", []):
         line = f"• {item['filename']}"

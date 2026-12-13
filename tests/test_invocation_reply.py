@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import discord
 import pytest
-from bot.invocation import send_reply
+from bot.invocation import send_reply, should_send_silently
 
 
 class _Channel:
@@ -58,3 +58,25 @@ async def test_send_reply_falls_back_to_text_when_upload_fails():
     content, kwargs = message.channel.sent[0]
     assert "Couldn't attach the image." in content
     assert kwargs["allowed_mentions"].everyone is False
+
+
+@pytest.mark.asyncio
+async def test_send_reply_sends_images_without_text():
+    message = _Message()
+    staged = discord.File(io.BytesIO(b"image"), filename="meme.png")
+
+    await send_reply(message, "", [staged])
+
+    content, kwargs = message.replies[0]
+    assert content is None  # no caption at all
+    assert kwargs["files"] == [staged]
+
+
+def test_should_send_silently_follows_setting():
+    staged = [object()]
+    assert should_send_silently(SimpleNamespace(IMAGE_REPLY_SILENT=True), staged) is True
+    assert should_send_silently(SimpleNamespace(IMAGE_REPLY_SILENT=False), staged) is False
+    # Missing attribute keeps the default (silent).
+    assert should_send_silently(SimpleNamespace(), staged) is True
+    # No files means normal text replies.
+    assert should_send_silently(SimpleNamespace(IMAGE_REPLY_SILENT=True), []) is False

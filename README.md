@@ -144,6 +144,7 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `BALANCE_WARN_THRESHOLDS` | `5,2,0.5` | Owner DM alerts (once per threshold until topped up). |
 | `BOT_PERSONA_FILE` | `/app/config/persona.txt` | Editable personality text. |
 | `BOT_LANGUAGE` | `English` | Default reply language. The bot matches the language the requester used and never copies the language of retrieved history; a personal memory can override it for one user. |
+| `IMAGE_REPLY_SILENT` | `true` | When images are attached, send them with **no text**: the files are the whole reply (applies to chat and `/image`). Set `false` for captions. |
 | `FEATURES_ENABLED` | empty | Comma list of optional features (none implemented yet). |
 | `DIGEST_ENABLED` | `true` | Nightly daily digests. |
 | `DIGEST_HOUR_LOCAL` / `DIGEST_MINUTE_LOCAL` | `3` / `30` | Digest job time. |

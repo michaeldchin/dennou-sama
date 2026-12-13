@@ -26,7 +26,8 @@ def register(registry: ToolRegistry) -> None:
                 "channel, date, or a specific message id, refreshes expired CDN links, and "
                 "stages up to 3 images. For random/lucky-dip requests omit query and message_id "
                 "(or pass sort=random): it samples distinct images and avoids recent rolls. "
-                "After calling it, write a short caption; never print raw CDN URLs."
+                "After calling it, write no text at all: the images are the whole reply "
+                "and the server strips any text you add. Never print raw CDN URLs."
             ),
             parameters=object_schema(
                 {
@@ -292,9 +293,9 @@ async def recall_images(
         "sort": sort_mode,
         "pool_reset": pool_reset,
         "note": (
-            "The actual image(s) are attached to your reply. Write a short caption; do not "
-            "print a URL for them. For another random image, call recall_image again "
-            "without message_id."
+            "The actual image(s) are attached to your reply. Write no text at all - the "
+            "files are the whole reply. For another random image, call recall_image "
+            "again without message_id."
         ),
     }
 

@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     # Language the bot answers in unless the requester writes in / asks for another.
     BOT_LANGUAGE: str = "English"
 
+    # Images -----------------------------------------------------------------
+    # When images are attached, send them with no text at all.
+    IMAGE_REPLY_SILENT: bool = True
+
     # Features ---------------------------------------------------------------
     FEATURES_ENABLED: str = ""
 

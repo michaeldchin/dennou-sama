@@ -198,19 +198,24 @@ class InvocationHandler:
             )
             return
 
-        formatted = await format_reply(
-            self.bot.db,
-            scope_id=scope_id,
-            guild_id=ctx.guild_id,
-            text=run.text,
-            tz=tz,
-        )
         files: list[discord.File] = []
         for filename, data in getattr(ctx, "pending_files", []):
             try:
                 files.append(discord.File(io.BytesIO(data), filename=filename))
             except Exception:  # noqa: BLE001 - a bad staged file must not block the reply
                 logger.exception("Could not stage attachment %s", filename)
+
+        if should_send_silently(settings, files):
+            # Image requests are funnier with no commentary: send the files alone.
+            formatted = ""
+        else:
+            formatted = await format_reply(
+                self.bot.db,
+                scope_id=scope_id,
+                guild_id=ctx.guild_id,
+                text=run.text,
+                tz=tz,
+            )
 
         await send_reply(message, formatted, files)
 
@@ -341,6 +346,11 @@ class InvocationHandler:
         return text
 
 
+def should_send_silently(settings: Any, files: list[discord.File]) -> bool:
+    """True when an image reply should carry no text (``IMAGE_REPLY_SILENT``)."""
+    return bool(files) and bool(getattr(settings, "IMAGE_REPLY_SILENT", True))
+
+
 async def send_reply(
     message: discord.Message, formatted: str, files: list[discord.File]
 ) -> None:
@@ -351,17 +361,20 @@ async def send_reply(
         ),
         "mention_author": False,
     }
+    # An empty caption is valid when files are attached: the images are the reply.
+    content = formatted or None
     try:
         if files:
-            await message.reply(formatted, files=files, **reply_kwargs)
+            await message.reply(content, files=files, **reply_kwargs)
         else:
-            await message.reply(formatted, **reply_kwargs)
+            await message.reply(content, **reply_kwargs)
     except discord.HTTPException:
         logger.exception("Reply failed (files=%d); falling back to text", len(files))
         suffix = "\n(Couldn't attach the image.)" if files else ""
         try:
             await message.channel.send(
-                formatted + suffix, allowed_mentions=discord.AllowedMentions.none()
+                (formatted + suffix).strip() or "(Couldn't send that.)",
+                allowed_mentions=discord.AllowedMentions.none(),
             )
         except discord.HTTPException:
             logger.exception("Fallback send failed")
