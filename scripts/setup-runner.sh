@@ -63,12 +63,20 @@ if [ ! -x ./run.sh ]; then
 fi
 
 if [ -x ./bin/installdependencies.sh ]; then
-  echo "==> installing runner dependencies"
-  sudo ./bin/installdependencies.sh
+  echo "==> installing runner dependencies (best-effort)"
+  # UGOS Pro reports a non-standard ID in /etc/os-release, so the runner's
+  # installer cannot detect the distro even though it is Debian 12 based.
+  # The self-contained runner's native deps (libssl3, libicu72, libkrb5-3,
+  # zlib1g) ship with bookworm, so a detection failure is not fatal here.
+  sudo ./bin/installdependencies.sh || \
+    echo "!! runner dependency installer could not detect the OS; continuing anyway"
 fi
 
 echo "==> configuring runner ($RUNNER_NAME, labels: $LABELS)"
-./config.sh --unattended --url "$REPO_URL" --token "$TOKEN" \
+# This script is meant to be run with sudo; the runner otherwise refuses to
+# run as root. svc.sh also sets this in the systemd unit when run as root.
+export RUNNER_ALLOW_RUNASROOT=1
+./config.sh --unattended --url "$REPO_URL" --pat "$TOKEN" \
   --name "$RUNNER_NAME" --labels "$LABELS" --replace
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
