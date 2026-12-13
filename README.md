@@ -412,15 +412,34 @@ healthcheck; non-zero exit if the container never turns healthy).
 
 **A. Push-to-deploy via a self-hosted runner** (instant)
 
-1. Register a self-hosted GitHub Actions runner on the NAS, labelled `nas`
-   (any Docker-based runner image works, e.g. `myoung34/github-runner`).
-2. Set the repository variable `DEPLOY_TARGET` to `nas`, and optionally
-   `DEPLOY_APP_DIR` to the checkout path (default `/opt/dennou-sama`).
-3. `.github/workflows/deploy.yml` is inert until then (skipped on GitHub-hosted
-   runners), so committing it is safe.
+The runner lives on the NAS as a plain process (not Docker), so the deploy job
+uses the same `docker compose` and the same checkout that already runs the bot.
 
-The runner job shells into the persistent checkout at `DEPLOY_APP_DIR` and runs
-`scripts/deploy.sh`; it never uses the runner's own fresh clone.
+1. **Deploy the bot from the CLI once**, so the runner targets the same compose
+   project as you (UGOS's Docker app may use a different project name):
+   ```bash
+   cd /volume1/docker/discord-ai-bot   # your folder
+   docker compose up -d --build
+   ```
+2. **Create a runner PAT** (GitHub → Settings → Developer settings → Personal
+   access tokens): fine-grained with *Administration: Read and write* on this
+   repo, or a classic token with `repo`.
+3. **Set two repository variables** (GitHub → repo → Settings → Secrets and
+   variables → Actions → Variables):
+   - `DEPLOY_TARGET` = `nas`
+   - `DEPLOY_APP_DIR` = `/volume1/docker/discord-ai-bot` (your bot's folder)
+4. **Register the runner** over SSH on the NAS:
+   ```bash
+   sudo bash scripts/setup-runner.sh <your-pat>
+   ```
+   It downloads the runner, registers it as `dennou-nas` with label `nas`, and
+   installs a systemd service (or prints a manual start command if no systemd).
+5. Push (or run the workflow manually). The job shells into `DEPLOY_APP_DIR`,
+   runs `scripts/deploy.sh` and fails if the container never becomes healthy.
+
+`.github/workflows/deploy.yml` stays inert until `DEPLOY_TARGET=nas` is set, so
+it is safe to commit. The PAT is used once at registration and is not stored on
+disk or in the repo.
 
 **B. Polling deployer** (no GitHub integration, ~2 min lag)
 
