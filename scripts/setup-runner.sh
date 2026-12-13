@@ -84,7 +84,7 @@ export RUNNER_ALLOW_RUNASROOT=1
 # and crash-loops, showing as "offline" on GitHub.
 if [ -n "${SUDO_USER:-}" ] && id -u "$SUDO_USER" >/dev/null 2>&1; then
   echo "==> giving ownership to service user $SUDO_USER"
-  chown -R "$SUDO_USER":"$SUDO_USER" "$INSTALL_DIR"
+  chown -R "$SUDO_USER":"$(id -gn "$SUDO_USER")" "$INSTALL_DIR"
 fi
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
