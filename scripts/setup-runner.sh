@@ -79,6 +79,14 @@ export RUNNER_ALLOW_RUNASROOT=1
 ./config.sh --unattended --url "$REPO_URL" --pat "$TOKEN" \
   --name "$RUNNER_NAME" --labels "$LABELS" --replace
 
+# svc.sh runs the service as the invoking (non-root) user, but the config
+# above ran as root. Without this the listener cannot write its _diag logs
+# and crash-loops, showing as "offline" on GitHub.
+if [ -n "${SUDO_USER:-}" ] && id -u "$SUDO_USER" >/dev/null 2>&1; then
+  echo "==> giving ownership to service user $SUDO_USER"
+  chown -R "$SUDO_USER":"$SUDO_USER" "$INSTALL_DIR"
+fi
+
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   echo "==> installing systemd service"
   sudo ./svc.sh install
