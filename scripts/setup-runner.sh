@@ -38,13 +38,26 @@ esac
 mkdir -p "$INSTALL_DIR"
 cd "$INSTALL_DIR"
 
+fetch_stdout() {
+  if command -v curl >/dev/null 2>&1; then curl -fsSL "$1"
+  elif command -v wget >/dev/null 2>&1; then wget -qO- "$1"
+  else echo "error: neither curl nor wget is installed" >&2; return 1; fi
+}
+download() {
+  if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"
+  elif command -v wget >/dev/null 2>&1; then wget -q "$1" -O "$2"
+  else echo "error: neither curl nor wget is installed" >&2; return 1; fi
+}
+
 if [ ! -x ./run.sh ]; then
-  VERSION="$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest \
+  VERSION="$(fetch_stdout https://api.github.com/repos/actions/runner/releases/latest \
     | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')"
+  VERSION="${VERSION:-v2.326.1}"
   TARBALL="actions-runner-linux-${RUNNER_ARCH}-${VERSION#v}.tar.gz"
   echo "==> downloading $TARBALL"
-  curl -fsSL -o runner.tgz \
-    "https://github.com/actions/runner/releases/download/${VERSION}/${TARBALL}"
+  download \
+    "https://github.com/actions/runner/releases/download/${VERSION}/${TARBALL}" \
+    runner.tgz
   tar xzf runner.tgz
   rm runner.tgz
 fi
