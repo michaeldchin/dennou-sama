@@ -1,0 +1,26 @@
+name: Deploy to NAS
+
+# Inert by default. To enable push-to-deploy:
+#   1. Set the repository variable DEPLOY_TARGET = nas.
+#   2. Register a self-hosted runner labelled "nas" on the NAS.
+#   3. Optionally set DEPLOY_APP_DIR to the persistent checkout path on the NAS.
+# Until then this job is skipped on every push.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: ${{ vars.DEPLOY_TARGET == 'nas' }}
+    runs-on: [self-hosted, nas]
+    env:
+      APP_DIR: ${{ vars.DEPLOY_APP_DIR || '/opt/dennou-sama' }}
+    steps:
+      - name: Pull, rebuild and verify health
+        run: |
+          cd "$APP_DIR"
+          ./scripts/deploy.sh

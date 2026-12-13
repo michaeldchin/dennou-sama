@@ -404,6 +404,38 @@ docker compose up -d --build
 
 Data persists in `./data`.
 
+### Continuous deployment (optional)
+
+Deployment runs on the NAS so `.env` and `data/` stay off GitHub. Two options,
+both using `scripts/deploy.sh` (pull `main`, rebuild, then wait for the compose
+healthcheck; non-zero exit if the container never turns healthy).
+
+**A. Push-to-deploy via a self-hosted runner** (instant)
+
+1. Register a self-hosted GitHub Actions runner on the NAS, labelled `nas`
+   (any Docker-based runner image works, e.g. `myoung34/github-runner`).
+2. Set the repository variable `DEPLOY_TARGET` to `nas`, and optionally
+   `DEPLOY_APP_DIR` to the checkout path (default `/opt/dennou-sama`).
+3. `.github/workflows/deploy.yml` is inert until then (skipped on GitHub-hosted
+   runners), so committing it is safe.
+
+The runner job shells into the persistent checkout at `DEPLOY_APP_DIR` and runs
+`scripts/deploy.sh`; it never uses the runner's own fresh clone.
+
+**B. Polling deployer** (no GitHub integration, ~2 min lag)
+
+On the NAS, add a cron entry:
+
+```cron
+*/2 * * * * /path/to/dennou-sama/scripts/poll-deploy.sh >> /tmp/dennou-deploy.log 2>&1
+```
+
+`poll-deploy.sh` fetches `origin/main` and only rebuilds when it has moved.
+
+**Auth**: give the NAS a read-only deploy key (or a fine-grained PAT scoped to
+this repo) so `git pull` works non-interactively. It lives on the NAS, never in
+the repo.
+
 ### Resilience
 
 Home power/internet outages pause the bot. On restart:
