@@ -1,0 +1,222 @@
+"""The agent loop: prompt assembly, tool execution, usage accounting."""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..db import repo_usage
+from .llm import LLMClient, LLMError
+from .prompts import PromptBuilder
+from .tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
+
+MAX_TOOL_RESULT_CHARS = 90_000
+
+
+@dataclass(slots=True)
+class RunResult:
+    text: str = ""
+    tool_calls: int = 0
+    error: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cached_tokens: int = 0
+    cost_usd: float = 0.0
+    calls: int = 0
+    tool_names: list[str] = field(default_factory=list)
+
+
+class AgentRunner:
+    def __init__(
+        self,
+        llm: LLMClient,
+        db: Any,
+        settings: Any,
+        registry: ToolRegistry,
+        prompts: PromptBuilder,
+    ) -> None:
+        self.llm = llm
+        self.db = db
+        self.settings = settings
+        self.registry = registry
+        self.prompts = prompts
+
+    async def run(
+        self,
+        ctx: Any,
+        *,
+        dynamic_system: str,
+        request_text: str,
+        conversation: list[dict[str, str]] | None = None,
+        kind: str = "chat",
+        busy_notifier: Any = None,
+    ) -> RunResult:
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": self.prompts.static_system},
+            {"role": "system", "content": dynamic_system},
+        ]
+        if conversation:
+            messages.extend(conversation)
+        messages.append({"role": "user", "content": request_text})
+
+        result = RunResult()
+        max_iterations = max(1, int(self.settings.LLM_MAX_TOOL_ITERATIONS))
+
+        for iteration in range(max_iterations + 1):
+            final_iteration = iteration == max_iterations
+            tools = None if final_iteration else self.registry.schemas(is_owner=ctx.is_owner)
+            self._shrink(messages)
+
+            try:
+                chat = await self.llm.chat(messages, tools=tools, busy_notifier=busy_notifier)
+            except LLMError as exc:
+                logger.error("LLM failure: %s", exc)
+                await self._log_usage(ctx, kind, error=str(exc))
+                result.error = str(exc)
+                return result
+
+            result.calls += 1
+            result.prompt_tokens += chat.prompt_tokens
+            result.cached_tokens += chat.cached_tokens
+            result.completion_tokens += chat.completion_tokens
+            result.cost_usd += chat.cost_usd
+            await self._log_usage(
+                ctx,
+                kind,
+                prompt_tokens=chat.prompt_tokens,
+                cached_tokens=chat.cached_tokens,
+                completion_tokens=chat.completion_tokens,
+                cost_usd=chat.cost_usd,
+                latency_ms=chat.latency_ms,
+                tool_calls=len(chat.message.tool_calls or []),
+            )
+
+            message = chat.message
+            tool_calls = getattr(message, "tool_calls", None)
+            if tool_calls and not final_iteration:
+                assistant_message: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": message.content or "",
+                    "tool_calls": [tc.model_dump() for tc in tool_calls],
+                }
+                reasoning = getattr(message, "reasoning_content", None)
+                if reasoning:
+                    assistant_message["reasoning_content"] = reasoning
+                messages.append(assistant_message)
+                for tool_call in tool_calls:
+                    result.tool_calls += 1
+                    result.tool_names.append(tool_call.function.name)
+                    tool_output = await self._execute_tool(ctx, tool_call)
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tool_call.id,
+                            "content": tool_output,
+                        }
+                    )
+                continue
+
+            text = (message.content or "").strip()
+            if not text:
+                text = "Sorry, I couldn't come up with an answer to that."
+            result.text = text
+            return result
+
+        result.error = "tool iteration budget exhausted"
+        return result
+
+    # ------------------------------------------------------------- internals
+    async def _execute_tool(self, ctx: Any, tool_call: Any) -> str:
+        name = tool_call.function.name
+        tool = self.registry.get(name)
+        if tool is None:
+            return _json({"error": f"Unknown tool {name!r}."})
+        if tool.owner_only and not ctx.is_owner:
+            logger.warning("Non-owner %s attempted owner tool %s", ctx.requester_id, name)
+            return _json({"error": "This tool is restricted to the bot owner."})
+
+        try:
+            arguments = json.loads(tool_call.function.arguments or "{}")
+            if not isinstance(arguments, dict):
+                raise ValueError("arguments must be an object")
+        except (json.JSONDecodeError, ValueError):
+            return _json({"error": "Invalid tool arguments (expected a JSON object)."})
+
+        try:
+            value = await tool.handler(ctx, **arguments)
+        except TypeError as exc:
+            logger.warning("Tool %s bad arguments: %s", name, exc)
+            return _json({"error": f"Invalid arguments for {name}: {exc}"})
+        except Exception as exc:  # noqa: BLE001 - tools must never crash the loop
+            logger.exception("Tool %s failed", name)
+            return _json({"error": f"Tool {name} failed: {exc}"})
+
+        payload = _json(value)
+        if len(payload) > MAX_TOOL_RESULT_CHARS:
+            payload = payload[:MAX_TOOL_RESULT_CHARS] + " …[truncated by server]"
+        return payload
+
+    def _estimate_tokens(self, messages: list[dict[str, Any]]) -> float:
+        chars = 0
+        for message in messages:
+            chars += len(str(message.get("content") or ""))
+        return chars / 3.5
+
+    def _shrink(self, messages: list[dict[str, Any]]) -> None:
+        """Keep the request under the configured input cap by trimming tool output."""
+        cap = int(self.settings.LLM_MAX_INPUT_TOKENS_PER_REQUEST)
+        if self._estimate_tokens(messages) <= cap:
+            return
+        for message in messages[2:-1]:
+            content = message.get("content")
+            if content and len(str(content)) > 1500:
+                message["content"] = str(content)[:1500] + "…[truncated]"
+        if self._estimate_tokens(messages) > cap and len(messages) > 3:
+            # Last resort: shorten the conversation context, never the request itself.
+            for message in messages[2:-1]:
+                if message.get("role") in {"user", "assistant"} and message.get("content"):
+                    message["content"] = str(message["content"])[:500]
+        if self._estimate_tokens(messages) > cap:
+            last = messages[-1]
+            budget = int(cap * 3.5 * 0.6)
+            last["content"] = str(last.get("content") or "")[:budget]
+
+    async def _log_usage(
+        self,
+        ctx: Any,
+        kind: str,
+        *,
+        prompt_tokens: int = 0,
+        cached_tokens: int = 0,
+        completion_tokens: int = 0,
+        cost_usd: float = 0.0,
+        latency_ms: int = 0,
+        tool_calls: int = 0,
+        error: str | None = None,
+    ) -> None:
+        try:
+            await repo_usage.log_usage(
+                self.db,
+                scope_id=ctx.scope_id,
+                user_id=ctx.requester_id,
+                kind=kind,
+                model=self.settings.DEEPSEEK_MODEL,
+                prompt_tokens=prompt_tokens,
+                cached_tokens=cached_tokens,
+                completion_tokens=completion_tokens,
+                est_cost_usd=cost_usd,
+                tool_calls=tool_calls,
+                latency_ms=latency_ms,
+                error=error,
+                request_id=ctx.request_id,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed to write usage log")
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)

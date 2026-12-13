@@ -1,0 +1,21 @@
+"""Core tool registration."""
+
+from __future__ import annotations
+
+from . import admin, calendar, digests, history, images, memory, reminders, time, users
+from .registry import Tool, ToolRegistry
+
+
+def register_core_tools(registry: ToolRegistry) -> None:
+    users.register(registry)
+    history.register(registry)
+    images.register(registry)
+    calendar.register(registry)
+    reminders.register(registry)
+    memory.register(registry)
+    time.register(registry)
+    digests.register(registry)
+    admin.register(registry)
+
+
+__all__ = ["register_core_tools", "Tool", "ToolRegistry"]

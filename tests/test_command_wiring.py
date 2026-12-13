@@ -1,0 +1,60 @@
+"""Slash-command wiring regression tests."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+
+class _Response:
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    async def send_message(self, content: str, **_kwargs) -> None:
+        self.messages.append(content)
+
+    def is_done(self) -> bool:
+        return True
+
+
+@pytest.mark.asyncio
+async def test_global_interaction_check_is_installed(settings, tmp_path):
+    from bot.client import BotApp
+
+    app = BotApp(settings.model_copy(update={"DB_PATH": str(tmp_path / "wire.db")}))
+    await app.setup_hook()
+    try:
+        # Must be a plain function, not an un-awaited coroutine (regression).
+        assert not asyncio.iscoroutine(app.tree.interaction_check)
+
+        dm_response = _Response()
+        dm_user = SimpleNamespace(guild_id=None, user=SimpleNamespace(id=2), response=dm_response)
+        assert await app.tree.interaction_check(dm_user) is False
+        assert dm_response.messages
+
+        owner_response = _Response()
+        owner = SimpleNamespace(guild_id=None, user=SimpleNamespace(id=1), response=owner_response)
+        assert await app.tree.interaction_check(owner) is True
+
+        guild_response = _Response()
+        guild = SimpleNamespace(guild_id=100, user=SimpleNamespace(id=2), response=guild_response)
+        assert await app.tree.interaction_check(guild) is True
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_links_command_registered(settings, tmp_path):
+    from bot.client import BotApp
+
+    app = BotApp(settings.model_copy(update={"DB_PATH": str(tmp_path / "cmds.db")}))
+    await app.setup_hook()
+    try:
+        admin = app.tree.get_command("admin")
+        assert admin is not None
+        assert any(command.name == "refresh-links" for command in admin.commands)
+        assert app.registry.get("admin_refresh_links") is not None
+    finally:
+        await app.close()

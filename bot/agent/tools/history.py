@@ -1,0 +1,377 @@
+"""History/knowledge tools: search, context, ranges, attachments, stats, channels."""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any
+
+from ...db import repo_messages
+from ...link_refresh import cached_fresh_url
+from ...timeutil import local_date, local_str
+from .common import (
+    channel_name_map,
+    clamp_limit,
+    format_message,
+    to_utc_iso,
+    window,
+)
+from .registry import Tool, ToolRegistry, boolean, integer, object_schema, string, string_array
+
+
+def register(registry: ToolRegistry) -> None:
+    registry.register(
+        Tool(
+            name="search_messages",
+            description=(
+                "Full-text search of this scope's stored message history. Supports "
+                "keywords, author/channel filters, date ranges and attachment filters. "
+                "Returns compact lines with [msg:<id>] ids you can cite. Deleted "
+                "messages and bots are excluded by default."
+            ),
+            parameters=object_schema(
+                {
+                    "query": string(
+                        "Words to search for (AND-ish: any term may match, prefix "
+                        "matching). Leave empty to just filter by author/channel/date."
+                    ),
+                    "author_ids": string_array(
+                        "Only messages by these Discord user ids.", "integer"
+                    ),
+                    "channel_ids": string_array(
+                        "Only messages in these channel/thread ids.", "integer"
+                    ),
+                    "after": string("Only messages at/after this ISO-8601 datetime."),
+                    "before": string("Only messages before this ISO-8601 datetime."),
+                    "has_attachments": boolean("Only messages with attachments."),
+                    "include_bots": boolean("Include bot-authored messages (default false)."),
+                    "sort": string(
+                        "relevance (default), newest, or oldest.",
+                        enum=["relevance", "newest", "oldest"],
+                    ),
+                    "limit": integer("Max results (1-50, default 25).", 1, 50),
+                }
+            ),
+            handler=search_messages,
+        )
+    )
+    registry.register(
+        Tool(
+            name="get_message_context",
+            description=(
+                "Fetch the messages immediately before and after a specific message id, "
+                "for 'what was the context?' questions. Only works within this scope."
+            ),
+            parameters=object_schema(
+                {
+                    "message_id": integer("Discord message id."),
+                    "before": integer("How many messages before (0-20, default 8).", 0, 20),
+                    "after": integer("How many messages after (0-20, default 8).", 0, 20),
+                },
+                required=["message_id"],
+            ),
+            handler=get_message_context,
+        )
+    )
+    registry.register(
+        Tool(
+            name="get_messages_in_range",
+            description=(
+                "Chronological messages in a time range (for summaries of a day/week). "
+                "Default window is the last 7 days. Returns up to 400; if there are more "
+                "it says so and you should narrow the range or use get_digests."
+            ),
+            parameters=object_schema(
+                {
+                    "after": string("Start of range, ISO-8601. Default: 7 days ago."),
+                    "before": string("End of range, ISO-8601. Default: now."),
+                    "channel_ids": string_array("Restrict to channel ids.", "integer"),
+                    "author_ids": string_array("Restrict to author ids.", "integer"),
+                    "limit": integer("Max messages (1-400, default 300).", 1, 400),
+                }
+            ),
+            handler=get_messages_in_range,
+        )
+    )
+    registry.register(
+        Tool(
+            name="search_attachments",
+            description=(
+                "Find files posted in the history by filename or content type (e.g. "
+                "'pdf', 'march', 'screenshot'). Returns metadata plus the message id so "
+                "you can link to it. To show an image itself, use recall_image instead."
+            ),
+            parameters=object_schema(
+                {
+                    "filename_query": string("Substring of the filename."),
+                    "content_type": string("Content type prefix, e.g. application/pdf, image/."),
+                    "author_ids": string_array("Restrict to author ids.", "integer"),
+                    "after": string("ISO-8601 lower bound."),
+                    "before": string("ISO-8601 upper bound."),
+                    "limit": integer("Max results (1-25, default 25).", 1, 25),
+                }
+            ),
+            handler=search_attachments,
+        )
+    )
+    registry.register(
+        Tool(
+            name="message_stats",
+            description=(
+                "Compute message counts grouped by author, channel, day or hour, with "
+                "optional filters and a keyword query. YOU MUST use this for any "
+                "counting question ('who talks the most', 'how many times did X say Y'); "
+                "never estimate counts yourself."
+            ),
+            parameters=object_schema(
+                {
+                    "group_by": string(
+                        "Dimension to group by.", enum=["author", "channel", "day", "hour"]
+                    ),
+                    "after": string("ISO-8601 lower bound."),
+                    "before": string("ISO-8601 upper bound."),
+                    "author_ids": string_array("Restrict to author ids.", "integer"),
+                    "channel_ids": string_array("Restrict to channel ids.", "integer"),
+                    "query": string("Optional keyword filter applied to message text."),
+                },
+                required=["group_by"],
+            ),
+            handler=message_stats,
+        )
+    )
+    registry.register(
+        Tool(
+            name="list_channels",
+            description=(
+                "List channels and threads in this scope with message counts and date "
+                "ranges. Useful for choosing channel_ids or orienting yourself."
+            ),
+            parameters=object_schema({}),
+            handler=list_channels,
+        )
+    )
+
+
+async def search_messages(
+    ctx: Any,
+    query: str | None = None,
+    author_ids: list[int] | None = None,
+    channel_ids: list[int] | None = None,
+    after: str | None = None,
+    before: str | None = None,
+    has_attachments: bool = False,
+    include_bots: bool = False,
+    sort: str = "relevance",
+    limit: int = 25,
+) -> dict[str, Any]:
+    limit = clamp_limit(limit, 25, 50)
+    result = await repo_messages.search_messages(
+        ctx.db,
+        ctx.scope_id,
+        query=query,
+        author_ids=_ints(author_ids),
+        channel_ids=_ints(channel_ids),
+        after=to_utc_iso(ctx, after, "after"),
+        before=to_utc_iso(ctx, before, "before"),
+        has_attachments=bool(has_attachments),
+        include_bots=bool(include_bots),
+        sort=sort if sort in {"relevance", "newest", "oldest"} else "relevance",
+        limit=limit,
+    )
+    channels = await channel_name_map(ctx)
+    out: dict[str, Any] = {
+        "query": query or "",
+        "total": result["total"],
+        "returned": len(result["rows"]),
+        "truncated": result["truncated"],
+        "results": [format_message(ctx, row, channels) for row in result["rows"]],
+    }
+    if not result["rows"]:
+        out["note"] = (
+            "No messages matched. Try fewer/different keywords, remove filters, widen the "
+            "date range, or resolve the person's name first with resolve_user."
+        )
+    return out
+
+
+async def get_message_context(
+    ctx: Any, message_id: int, before: int = 8, after: int = 8
+) -> dict[str, Any]:
+    rows = await repo_messages.get_context(
+        ctx.db, ctx.scope_id, int(message_id), before=before, after=after
+    )
+    if rows is None:
+        return {"error": "Message not found in this scope."}
+    channels = await channel_name_map(ctx)
+    return {
+        "message_id": int(message_id),
+        "messages": [format_message(ctx, row, channels) for row in rows],
+    }
+
+
+async def get_messages_in_range(
+    ctx: Any,
+    after: str | None = None,
+    before: str | None = None,
+    channel_ids: list[int] | None = None,
+    author_ids: list[int] | None = None,
+    limit: int = 300,
+) -> dict[str, Any]:
+    after_iso, before_iso = window(ctx, after, before, default_days=7)
+    limit = clamp_limit(limit, 300, 400)
+    result = await repo_messages.get_messages_in_range(
+        ctx.db,
+        ctx.scope_id,
+        after=after_iso,
+        before=before_iso,
+        channel_ids=_ints(channel_ids),
+        author_ids=_ints(author_ids),
+        limit=limit,
+    )
+    channels = await channel_name_map(ctx)
+    out: dict[str, Any] = {
+        "from": local_str(after_iso, ctx.tz),
+        "to": local_str(before_iso, ctx.tz),
+        "total": result["total"],
+        "returned": len(result["rows"]),
+        "truncated": result["truncated"],
+        "messages": [
+            format_message(ctx, row, channels, max_chars=300) for row in result["rows"]
+        ],
+    }
+    if result["truncated"]:
+        out["note"] = (
+            f"There are {result['total']} messages in this range; only the first "
+            f"{len(result['rows'])} were returned. Narrow the range or channel filter, "
+            "or use get_digests for long periods."
+        )
+    return out
+
+
+async def search_attachments(
+    ctx: Any,
+    filename_query: str | None = None,
+    content_type: str | None = None,
+    author_ids: list[int] | None = None,
+    after: str | None = None,
+    before: str | None = None,
+    limit: int = 25,
+) -> dict[str, Any]:
+    limit = clamp_limit(limit, 25, 25)
+    result = await repo_messages.search_attachments(
+        ctx.db,
+        ctx.scope_id,
+        filename_query=filename_query,
+        content_type=content_type,
+        author_ids=_ints(author_ids),
+        after=to_utc_iso(ctx, after, "after"),
+        before=to_utc_iso(ctx, before, "before"),
+        limit=limit,
+    )
+    channels = await channel_name_map(ctx)
+    items = []
+    for row in result["rows"]:
+        channel = channels.get(int(row["channel_id"]), str(row["channel_id"]))
+        fresh = cached_fresh_url(row["fresh_url"], row["refreshed_at"])
+        items.append(
+            {
+                "message_id": row["message_id"],
+                "channel_id": row["channel_id"],
+                "channel": f"#{channel}",
+                "filename": row["filename"],
+                "content_type": row["content_type"],
+                "size_bytes": row["size_bytes"],
+                "author": row["author_display"],
+                "date": local_str(row["created_at"], ctx.tz),
+                "url": fresh or row["url"],
+                "link_refreshed": bool(fresh),
+                "link_refreshed_at": row["refreshed_at"],
+            }
+        )
+    out: dict[str, Any] = {
+        "total": result["total"],
+        "returned": len(items),
+        "truncated": result["truncated"],
+        "attachments": items,
+    }
+    if not items:
+        out["note"] = "No attachments matched. Try a shorter filename fragment."
+    return out
+
+
+async def message_stats(
+    ctx: Any,
+    group_by: str,
+    after: str | None = None,
+    before: str | None = None,
+    author_ids: list[int] | None = None,
+    channel_ids: list[int] | None = None,
+    query: str | None = None,
+) -> dict[str, Any]:
+    if group_by not in {"author", "channel", "day", "hour"}:
+        return {"error": "group_by must be one of author, channel, day, hour."}
+    rows = await repo_messages.fetch_for_stats(
+        ctx.db,
+        ctx.scope_id,
+        after=to_utc_iso(ctx, after, "after"),
+        before=to_utc_iso(ctx, before, "before"),
+        author_ids=_ints(author_ids),
+        channel_ids=_ints(channel_ids),
+        query=query,
+    )
+    channels = await channel_name_map(ctx)
+    counts: Counter[str] = Counter()
+    for row in rows:
+        if group_by == "author":
+            key = f"{row['author_display'] or row['author_id']} ({row['author_id']})"
+        elif group_by == "channel":
+            key = f"#{channels.get(int(row['channel_id']), row['channel_id'])}"
+        elif group_by == "day":
+            key = local_date(row["created_at"], ctx.tz)
+        else:
+            key = f"{int(local_str(row['created_at'], ctx.tz, '%H')):02d}:00"
+        counts[key] += 1
+
+    limit = 24 if group_by == "hour" else 25
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    results = [{"key": key, "count": count} for key, count in ordered[:limit]]
+    return {
+        "group_by": group_by,
+        "total_messages": len(rows),
+        "distinct_groups": len(counts),
+        "results": results,
+        "note": (
+            "Counts come from stored, non-deleted, non-bot messages."
+            + (" Only the top groups are shown." if len(counts) > limit else "")
+        ),
+    }
+
+
+async def list_channels(ctx: Any) -> dict[str, Any]:
+    rows = await repo_messages.list_channels_with_counts(ctx.db, ctx.scope_id)
+    return {
+        "channels": [
+            {
+                "channel_id": row["id"],
+                "name": row["name"],
+                "type": row["type"],
+                "parent_id": row["parent_id"],
+                "archived": bool(row["is_archived"]),
+                "message_count": row["message_count"],
+                "first_message": local_str(row["first_at"], ctx.tz) if row["first_at"] else None,
+                "last_message": local_str(row["last_at"], ctx.tz) if row["last_at"] else None,
+            }
+            for row in rows
+        ]
+    }
+
+
+def _ints(values: Any) -> list[int] | None:
+    if not values:
+        return None
+    out: list[int] = []
+    for value in values:
+        try:
+            out.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    return out or None

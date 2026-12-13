@@ -1,0 +1,298 @@
+"""Refresh expired Discord CDN attachment links.
+
+Discord attachment URLs are served with expiring signed query parameters
+(``?ex=...&is=...&hm=...``). We store the canonical URL without them. Fresh
+signed URLs come from re-fetching the original message; if that fails we can ask
+Discord to generate a preview by posting the canonical URL and reading
+``embed.image.url`` / ``embed.thumbnail.url``.
+
+This module also provides a memory-only, size-capped image fetcher used by the
+``recall_image`` tool to re-upload a requested historical image. Nothing is
+written to disk or the database.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import discord
+import httpx
+
+from .db import repo_messages
+from .timeutil import from_iso, now_utc
+
+logger = logging.getLogger(__name__)
+
+FRESH_LINK_TTL_HOURS = 12
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024
+
+_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp"}
+_IMAGE_EXT_FOR_TYPE = {
+    "image/png": ".png",
+    "image/apng": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "image/avif": ".avif",
+    "image/bmp": ".bmp",
+}
+
+ProgressCallback = Callable[[int, int, "RefreshOutcome"], Awaitable[None]]
+
+
+def cached_fresh_url(
+    fresh_url: str | None,
+    refreshed_at: str | None,
+    ttl_hours: int = FRESH_LINK_TTL_HOURS,
+) -> str | None:
+    """Return the cached signed URL only while it is likely still valid."""
+    if not fresh_url or not refreshed_at:
+        return None
+    refreshed = from_iso(refreshed_at)
+    if refreshed is None:
+        return None
+    if (now_utc() - refreshed).total_seconds() > ttl_hours * 3600:
+        return None
+    return fresh_url
+
+
+@dataclass(slots=True)
+class RefreshOutcome:
+    attachment_id: int
+    message_id: int
+    filename: str | None
+    fresh_url: str | None = None
+    error: str | None = None
+
+
+class LinkRefresher:
+    """Resolve canonical CDN URLs to fresh signed URLs (refetch, cache, or preview)."""
+
+    def __init__(self, bot: Any) -> None:
+        self.bot = bot
+        self._lock = asyncio.Lock()
+        self.preview_timeout_seconds = 12.0
+        self.delay_seconds = 0.5
+
+    @property
+    def busy(self) -> bool:
+        return self._lock.locked()
+
+    async def refresh_many(
+        self,
+        channel: Any,
+        rows: list[Any],
+        *,
+        progress: ProgressCallback | None = None,
+    ) -> list[RefreshOutcome]:
+        if self.busy:
+            raise RuntimeError("A link refresh is already running.")
+        outcomes: list[RefreshOutcome] = []
+        async with self._lock:
+            for index, row in enumerate(rows, start=1):
+                outcome = await self.refresh_one(channel, row)
+                outcomes.append(outcome)
+                if progress is not None:
+                    try:
+                        await progress(index, len(rows), outcome)
+                    except Exception:  # noqa: BLE001 - progress must not abort work
+                        logger.exception("Link-refresh progress callback failed")
+                if index < len(rows):
+                    await asyncio.sleep(self.delay_seconds)
+        return outcomes
+
+    async def refresh_one(self, channel: Any, row: Any) -> RefreshOutcome:
+        attachment_id = int(row["id"])
+        message_id = int(row["message_id"])
+        filename = row["filename"]
+        url = (row["url"] or "").strip()
+        if not url.startswith(("http://", "https://")):
+            return RefreshOutcome(
+                attachment_id, message_id, filename, error="Attachment has no usable URL."
+            )
+
+        try:
+            fresh_url, error = await self.resolve_url(row, channel)
+            if not fresh_url:
+                return RefreshOutcome(
+                    attachment_id,
+                    message_id,
+                    filename,
+                    error=error or "Could not resolve a fresh attachment link.",
+                )
+            async with self.bot.db.atomic() as tx:
+                await repo_messages.set_attachment_fresh_url(tx, attachment_id, fresh_url)
+            logger.info("Refreshed attachment link %s", attachment_id)
+            return RefreshOutcome(attachment_id, message_id, filename, fresh_url=fresh_url)
+        except discord.HTTPException as exc:
+            logger.warning("Discord error refreshing attachment %s: %s", attachment_id, exc)
+            return RefreshOutcome(
+                attachment_id, message_id, filename, error=f"Discord error: {exc}"
+            )
+        except Exception as exc:  # noqa: BLE001 - one failure must not stop a batch
+            logger.exception("Failed refreshing attachment %s", attachment_id)
+            return RefreshOutcome(attachment_id, message_id, filename, error=str(exc))
+
+    async def resolve_url(
+        self, row: Any, fallback_channel: Any = None, *, use_cache: bool = True
+    ) -> tuple[str | None, str | None]:
+        """Return (fresh_url, error). Tries the original message, then cache, then preview.
+
+        Pass ``use_cache=False`` to force a fresh lookup/relink (used for random
+        rerolls so a repeated request cannot reuse a stale signed URL).
+        """
+        fresh_url = await self._fresh_url_from_original(row)
+        if fresh_url:
+            return fresh_url, None
+
+        if use_cache:
+            cached = cached_fresh_url(row["fresh_url"], row["refreshed_at"])
+            if cached:
+                return cached, None
+
+        url = (row["url"] or "").strip()
+        if not url.startswith(("http://", "https://")):
+            return None, "Attachment has no usable URL."
+        if fallback_channel is None:
+            return None, "Original message unavailable and no cached link."
+
+        helper: Any = None
+        try:
+            helper = await fallback_channel.send(
+                url, allowed_mentions=discord.AllowedMentions.none()
+            )
+            fresh = await self._wait_for_fresh_url(helper)
+            if not fresh:
+                return None, "Discord did not produce an embed preview in time."
+            return fresh, None
+        except discord.HTTPException as exc:
+            return None, f"Discord error: {exc}"
+        finally:
+            if helper is not None:
+                try:
+                    await helper.delete()
+                except discord.HTTPException:
+                    logger.debug("Could not delete link-refresh helper message")
+
+    async def _fresh_url_from_original(self, row: Any) -> str | None:
+        """Re-fetch the stored message and return its (newly signed) attachment URL."""
+        getter = getattr(self.bot, "get_channel", None)
+        if getter is None:
+            return None
+        channel_id = int(row["channel_id"])
+        try:
+            channel = getter(channel_id)
+            if channel is None:
+                fetcher = getattr(self.bot, "fetch_channel", None)
+                if fetcher is None:
+                    return None
+                channel = await fetcher(channel_id)
+            message = await channel.fetch_message(int(row["message_id"]))
+        except (discord.NotFound, discord.Forbidden):
+            logger.debug("Original message %s unavailable; using embed fallback", row["message_id"])
+            return None
+        except Exception:  # noqa: BLE001 - fall back to the preview path
+            logger.debug("Could not re-fetch message %s", row["message_id"], exc_info=True)
+            return None
+        for attachment in message.attachments:
+            if int(attachment.id) == int(row["id"]):
+                return attachment.url
+        return None
+
+    async def _wait_for_fresh_url(self, helper: Any) -> str | None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.preview_timeout_seconds
+        while True:
+            try:
+                message = await helper.fetch()
+            except discord.HTTPException:
+                return None
+            for embed in message.embeds:
+                for media in (embed.image, embed.thumbnail):
+                    if not media:
+                        continue
+                    candidate = getattr(media, "url", None) or getattr(
+                        media, "proxy_url", None
+                    )
+                    if candidate and isinstance(candidate, str):
+                        return candidate
+            if loop.time() >= deadline:
+                return None
+            await asyncio.sleep(1.0)
+
+
+def _host_allowed(host: str | None) -> bool:
+    host = (host or "").lower()
+    if host in {"cdn.discordapp.com", "media.discordapp.net"}:
+        return True
+    return host.startswith("images-ext-") and host.endswith(".discordapp.net")
+
+
+def _has_image_extension(filename: str | None) -> bool:
+    return bool(filename) and Path(filename).suffix.lower() in _IMAGE_EXTENSIONS
+
+
+def safe_image_filename(filename: str | None, content_type: str | None) -> str:
+    """Produce a safe, image-like filename for re-uploading an attachment."""
+    base = Path(filename or "").name.strip()
+    base = re.sub(r"[^A-Za-z0-9._ -]", "_", base)[:100].strip(" .") or "image"
+    if Path(base).suffix.lower() not in _IMAGE_EXTENSIONS:
+        base = f"{Path(base).stem or 'image'}{_IMAGE_EXT_FOR_TYPE.get((content_type or '').lower(), '.png')}"
+    return base
+
+
+async def fetch_image_bytes(
+    url: str,
+    *,
+    max_bytes: int = MAX_IMAGE_BYTES,
+    expected_content_type: str | None = None,
+    filename: str | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> tuple[bytes, str]:
+    """Download an image from Discord's CDN, memory-only and size-capped.
+
+    Only Discord CDN hosts are allowed, including after redirects (SSRF guard).
+    """
+    host = (urlsplit(url).hostname or "").lower()
+    if not _host_allowed(host):
+        raise ValueError("Refusing to download from a non-Discord host.")
+
+    owns_client = client is None
+    http = client or httpx.AsyncClient(timeout=20.0, follow_redirects=True)
+    try:
+        async with http.stream("GET", url) as response:
+            response.raise_for_status()
+            final_host = (urlsplit(str(response.url)).hostname or "").lower()
+            if not _host_allowed(final_host):
+                raise ValueError("Refusing a redirect to a non-Discord host.")
+            content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+            looks_image = content_type.startswith("image/")
+            if not looks_image and content_type in {"", "application/octet-stream", "binary/octet-stream"}:
+                looks_image = _has_image_extension(filename) or (expected_content_type or "").startswith("image/")
+            if not looks_image:
+                raise ValueError(
+                    f"Not an image (content-type {content_type or 'unknown'})."
+                )
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in response.aiter_bytes(65536):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError("Image is too large.")
+                chunks.append(chunk)
+    finally:
+        if owns_client:
+            await http.aclose()
+
+    if not chunks:
+        raise ValueError("Empty image response.")
+    return b"".join(chunks), content_type or (expected_content_type or "")
