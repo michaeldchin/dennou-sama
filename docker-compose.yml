@@ -1,7 +1,7 @@
 services:
   bot:
     build: .
-    container_name: discord-ai-bot
+    container_name: dennou-ai-bot
     restart: unless-stopped
     env_file: .env
     environment:

@@ -379,7 +379,7 @@ and the agent tool loop with a fake LLM.
 Prerequisite: install the **Docker** app from App Center. UGREEN DXP models are
 x86_64, so the standard `python:3.12-slim` base image works.
 
-1. Create a shared folder, e.g. `/volume1/docker/discord-ai-bot`.
+1. Create a shared folder, e.g. `/volume1/docker/dennou-ai-bot`.
 2. Copy this project there (SMB share, or `git clone` over SSH if enabled in
    Control Panel → Terminal).
 3. `cp .env.example .env` and fill in the three required secrets.
@@ -418,7 +418,7 @@ uses the same `docker compose` and the same checkout that already runs the bot.
 1. **Deploy the bot from the CLI once**, so the runner targets the same compose
    project as you (UGOS's Docker app may use a different project name):
    ```bash
-   cd /volume1/docker/discord-ai-bot   # your folder
+   cd /volume1/docker/dennou-ai-bot   # your folder
    docker compose up -d --build
    ```
 2. **Create a runner PAT** (GitHub → Settings → Developer settings → Personal
@@ -427,7 +427,7 @@ uses the same `docker compose` and the same checkout that already runs the bot.
 3. **Set two repository variables** (GitHub → repo → Settings → Secrets and
    variables → Actions → Variables):
    - `DEPLOY_TARGET` = `nas`
-   - `DEPLOY_APP_DIR` = `/volume1/docker/discord-ai-bot` (your bot's folder)
+   - `DEPLOY_APP_DIR` = `/volume1/docker/dennou-ai-bot` (your bot's folder)
 4. **Register the runner** over SSH on the NAS:
    ```bash
    sudo bash scripts/setup-runner.sh <your-pat>
@@ -446,7 +446,7 @@ disk or in the repo.
 On the NAS, add a cron entry:
 
 ```cron
-*/2 * * * * /path/to/dennou-sama/scripts/poll-deploy.sh >> /tmp/dennou-deploy.log 2>&1
+*/2 * * * * /volume1/docker/dennou-ai-bot/scripts/poll-deploy.sh >> /tmp/dennou-deploy.log 2>&1
 ```
 
 `poll-deploy.sh` fetches `origin/main` and only rebuilds when it has moved.

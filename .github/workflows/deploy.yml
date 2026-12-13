@@ -18,7 +18,7 @@ jobs:
     if: ${{ vars.DEPLOY_TARGET == 'nas' }}
     runs-on: [self-hosted, nas]
     env:
-      APP_DIR: ${{ vars.DEPLOY_APP_DIR || '/opt/dennou-sama' }}
+      APP_DIR: ${{ vars.DEPLOY_APP_DIR || '/volume1/docker/dennou-ai-bot' }}
     steps:
       - name: Pull, rebuild and verify health
         run: |

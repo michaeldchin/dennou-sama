@@ -717,7 +717,7 @@ Sync commands to each guild on startup (guild-specific sync is instant).
 --------------------------------------------------------------------------------
 18. PROJECT STRUCTURE
 --------------------------------------------------------------------------------
-discord-ai-bot/
+dennou-ai-bot/
   pyproject.toml (or requirements.txt + requirements-dev.txt)
   Dockerfile
   docker-compose.yml
@@ -776,7 +776,7 @@ docker-compose.yml (outline):
   services:
     bot:
       build: .
-      container_name: discord-ai-bot
+      container_name: dennou-ai-bot
       restart: unless-stopped
       env_file: .env
       environment:
@@ -790,7 +790,7 @@ docker-compose.yml (outline):
   (Bot writes /app/data/heartbeat every 60s when connected.)
 
 Steps for owner:
-  1. Create a shared folder, e.g. /volume1/docker/discord-ai-bot.
+  1. Create a shared folder, e.g. /volume1/docker/dennou-ai-bot.
   2. Copy the project there (SMB share from PC, or git clone over SSH if SSH
      is enabled in Control Panel > Terminal).
   3. Create .env from .env.example and fill secrets.

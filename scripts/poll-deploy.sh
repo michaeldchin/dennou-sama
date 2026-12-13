@@ -2,7 +2,7 @@
 # Poll for changes and redeploy only when main has moved (no GitHub Actions).
 # Point a cron job at this, e.g. every 2 minutes:
 #
-#   */2 * * * * /path/to/dennou-sama/scripts/poll-deploy.sh >> /tmp/dennou-deploy.log 2>&1
+#   */2 * * * * /volume1/docker/dennou-ai-bot/scripts/poll-deploy.sh >> /tmp/dennou-deploy.log 2>&1
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
