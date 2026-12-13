@@ -8,8 +8,14 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$APP_DIR"
 
-git fetch --quiet origin main
-if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+if command -v git >/dev/null 2>&1; then
+  git_cmd() { git "$@"; }
+else
+  git_cmd() { docker run --rm -v "$APP_DIR":/repo -w /repo alpine/git "$@"; }
+fi
+
+git_cmd fetch --quiet origin main
+if [ "$(git_cmd rev-parse HEAD)" != "$(git_cmd rev-parse origin/main)" ]; then
   echo "==> update detected, deploying"
   exec "$APP_DIR/scripts/deploy.sh"
 fi
