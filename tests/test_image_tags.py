@@ -199,3 +199,56 @@ async def test_recall_popular_returns_classics(ctx, seed_message, monkeypatch):
     assert result["ok"] is True
     assert result["sort"] == "popular"
     assert result["attached"][0]["attachment_id"] == 102
+
+
+@pytest.mark.asyncio
+async def test_second_recall_in_one_reply_does_not_add_another_image(
+    ctx, seed_message, monkeypatch
+):
+    """The model calling recall_image twice must not send two images."""
+
+    async def fake_fetch(url, **kwargs):
+        return b"\x89PNG\r\n", "image/png"
+
+    monkeypatch.setattr(images_tool, "fetch_image_bytes", fake_fetch)
+    for message_id, att_id, filename in (
+        (1, 101, "one.png"),
+        (2, 102, "two.png"),
+        (3, 103, "three.png"),
+    ):
+        await _seed_image(
+            seed_message, message_id=message_id, att_id=att_id, filename=filename,
+            url=f"https://cdn.discordapp.com/a/{filename}",
+            created_at=f"2026-03-0{message_id}T10:00:00+00:00",
+        )
+
+    ctx.bot = _fake_bot()
+    first = await images_tool.recall_image(ctx, sort="random")
+    assert first["ok"] is True
+    assert len(ctx.pending_files) == 1
+
+    second = await images_tool.recall_image(ctx, sort="random")
+    assert second["attached"] == []
+    assert "already attached" in second["note"].lower()
+    assert len(ctx.pending_files) == 1  # still just one image
+
+
+@pytest.mark.asyncio
+async def test_count_still_allows_multiple_images_in_one_call(
+    ctx, seed_message, monkeypatch
+):
+    async def fake_fetch(url, **kwargs):
+        return b"\x89PNG\r\n", "image/png"
+
+    monkeypatch.setattr(images_tool, "fetch_image_bytes", fake_fetch)
+    for message_id, att_id, filename in ((1, 101, "a.png"), (2, 102, "b.png")):
+        await _seed_image(
+            seed_message, message_id=message_id, att_id=att_id, filename=filename,
+            url=f"https://cdn.discordapp.com/a/{filename}",
+            created_at=f"2026-03-0{message_id}T10:00:00+00:00",
+        )
+
+    ctx.bot = _fake_bot()
+    result = await images_tool.recall_image(ctx, sort="random", count=2)
+    assert len(result["attached"]) == 2
+    assert len(ctx.pending_files) == 2

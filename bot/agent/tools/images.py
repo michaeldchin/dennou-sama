@@ -27,7 +27,9 @@ def register(registry: ToolRegistry) -> None:
                 "stages up to 3 images. For random/lucky-dip requests omit query and message_id "
                 "(or pass sort=random): it samples distinct images and avoids recent rolls. "
                 "After calling it, write no text at all: the images are the whole reply "
-                "and the server strips any text you add. Never print raw CDN URLs."
+                "and the server strips any text you add. Never print raw CDN URLs. Call "
+                "it at most ONCE per reply; pass count if the user asked for several "
+                "images."
             ),
             parameters=object_schema(
                 {
@@ -150,14 +152,30 @@ async def recall_images(
     if ctx.bot is None:
         return {"error": "Bot is not running."}
 
-    remaining_slots = MAX_IMAGES_PER_REPLY - len(ctx.pending_files)
+    requested = clamp_limit(count, 1, MAX_IMAGES_PER_REPLY)
+    already_staged = len(ctx.pending_files)
+    remaining_slots = MAX_IMAGES_PER_REPLY - already_staged
     if remaining_slots <= 0:
         return {
             "ok": True,
             "attached": [],
-            "note": "Already attached the maximum number of images for this reply.",
+            "note": (
+                "Already attached the maximum number of images for this reply. Do not "
+                "call recall_image again."
+            ),
         }
-    count = min(clamp_limit(count, 1, MAX_IMAGES_PER_REPLY), remaining_slots)
+    if use_history and already_staged and already_staged >= requested:
+        # The model sometimes calls recall_image twice in one turn, which sent two
+        # images when the user asked for one. One call per reply; use count for more.
+        return {
+            "ok": True,
+            "attached": [],
+            "note": (
+                "An image is already attached to this reply. Do not call recall_image "
+                "again; just stop and write no text."
+            ),
+        }
+    count = min(requested, remaining_slots)
 
     author_ids = _ints(author_ids)
     channel_ids = _ints(channel_ids)
@@ -294,8 +312,8 @@ async def recall_images(
         "pool_reset": pool_reset,
         "note": (
             "The actual image(s) are attached to your reply. Write no text at all - the "
-            "files are the whole reply. For another random image, call recall_image "
-            "again without message_id."
+            "files are the whole reply. Do not call recall_image again in this reply. If "
+            "the user asks for another image later, call it again without message_id."
         ),
     }
 

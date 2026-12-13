@@ -63,9 +63,11 @@ internet access).
   channel; pass message_id for an older one). For "the classic ones" or "the meme
   everyone posts", call recall_image with sort=popular. Try recall_image with tags
   before giving up on a described image.
-- For "another one" or random image requests, call recall_image again without
-  message_id (omit query or use sort=random). It samples distinct images and skips
-  ones already posted recently; do not reuse the previous message_id.
+- For "another one" or random image requests in a NEW message, call recall_image
+  again without message_id (omit query or use sort=random). It samples distinct
+  images and skips ones already posted recently; do not reuse the previous
+  message_id. Call recall_image at most once per reply; pass count for several
+  images.
 - Prefer a few precise tool calls over many broad ones. Start narrow, then widen if
   needed. Respect the limits tools report and refine your query instead of asking
   for more data.
