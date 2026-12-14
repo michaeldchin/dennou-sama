@@ -87,6 +87,17 @@ if [ -n "${SUDO_USER:-}" ] && id -u "$SUDO_USER" >/dev/null 2>&1; then
   chown -R "$SUDO_USER":"$(id -gn "$SUDO_USER")" "$INSTALL_DIR"
 fi
 
+# The deploy job shells out to the host Docker daemon (deploy.sh runs git in a
+# container when the host has no git, and then `docker compose`). The service
+# runs as $SUDO_USER, so put that user in the group that owns the socket.
+if [ -n "${SUDO_USER:-}" ] && [ -S /var/run/docker.sock ]; then
+  docker_group="$(stat -c '%G' /var/run/docker.sock 2>/dev/null || true)"
+  if [ -n "$docker_group" ] && getent group "$docker_group" >/dev/null 2>&1; then
+    echo "==> adding $SUDO_USER to group $docker_group for Docker access"
+    usermod -aG "$docker_group" "$SUDO_USER"
+  fi
+fi
+
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   echo "==> installing systemd service"
   sudo ./svc.sh install
