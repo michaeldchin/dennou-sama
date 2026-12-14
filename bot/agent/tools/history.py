@@ -149,6 +149,33 @@ def register(registry: ToolRegistry) -> None:
             handler=list_channels,
         )
     )
+    registry.register(
+        Tool(
+            name="popular_messages",
+            description=(
+                "The most-reacted messages in this scope, ranked by total reactions "
+                "— for 'what were the highlights / top posts?' look-backs. Reactions "
+                "are the importance signal. Filter by time range, channel, author or "
+                "minimum reaction count."
+            ),
+            parameters=object_schema(
+                {
+                    "min_reactions": integer(
+                        "Only messages with at least this many total reactions (default 1).",
+                        0,
+                        1000000,
+                    ),
+                    "after": string("Only messages at/after this ISO-8601 datetime."),
+                    "before": string("Only messages before this ISO-8601 datetime."),
+                    "channel_ids": string_array("Restrict to channel ids.", "integer"),
+                    "author_ids": string_array("Restrict to author ids.", "integer"),
+                    "include_bots": boolean("Include bot-authored messages (default false)."),
+                    "limit": integer("Max results (1-50, default 25).", 1, 50),
+                }
+            ),
+            handler=popular_messages,
+        )
+    )
 
 
 async def search_messages(
@@ -363,6 +390,47 @@ async def list_channels(ctx: Any) -> dict[str, Any]:
             for row in rows
         ]
     }
+
+
+async def popular_messages(
+    ctx: Any,
+    min_reactions: int = 1,
+    after: str | None = None,
+    before: str | None = None,
+    channel_ids: list[int] | None = None,
+    author_ids: list[int] | None = None,
+    include_bots: bool = False,
+    limit: int = 25,
+) -> dict[str, Any]:
+    limit = clamp_limit(limit, 25, 50)
+    result = await repo_messages.popular_messages(
+        ctx.db,
+        ctx.scope_id,
+        min_reactions=int(min_reactions or 0),
+        after=to_utc_iso(ctx, after, "after"),
+        before=to_utc_iso(ctx, before, "before"),
+        channel_ids=_ints(channel_ids),
+        author_ids=_ints(author_ids),
+        include_bots=bool(include_bots),
+        limit=limit,
+    )
+    channels = await channel_name_map(ctx)
+    out: dict[str, Any] = {
+        "min_reactions": int(min_reactions or 0),
+        "total": result["total"],
+        "returned": len(result["rows"]),
+        "truncated": result["truncated"],
+        "results": [
+            f"{format_message(ctx, row, channels)} [{int(row['reaction_count'])} reactions]"
+            for row in result["rows"]
+        ],
+    }
+    if not result["rows"]:
+        out["note"] = (
+            "No messages with enough reactions matched. Lower min_reactions or widen "
+            "the date/channel filters."
+        )
+    return out
 
 
 def _ints(values: Any) -> list[int] | None:

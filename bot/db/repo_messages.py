@@ -114,12 +114,18 @@ async def upsert_message(
 
     if replace_reactions:
         await tx.execute("DELETE FROM message_reactions WHERE message_id = ?", (message_id,))
+        reaction_total = 0
         for emoji, count in (row.get("reactions") or {}).items():
+            reaction_total += int(count)
             await tx.execute(
                 """INSERT OR REPLACE INTO message_reactions(message_id, scope_id, emoji, count)
                    VALUES (?, ?, ?, ?)""",
                 (message_id, row["scope_id"], emoji, int(count)),
             )
+        await tx.execute(
+            "UPDATE messages SET reaction_count = ? WHERE id = ?",
+            (reaction_total, message_id),
+        )
 
 
 async def soft_delete(ex: Executor, message_id: int, scope_id: str) -> bool:
@@ -145,12 +151,17 @@ async def soft_delete_many(ex: Executor, ids: list[int], scope_id: str) -> int:
 
 async def set_reactions(ex: Executor, message_id: int, scope_id: str, counts: dict[str, int]) -> None:
     await ex.execute("DELETE FROM message_reactions WHERE message_id = ?", (message_id,))
+    total = 0
     for emoji, count in counts.items():
+        total += int(count)
         await ex.execute(
             """INSERT OR REPLACE INTO message_reactions(message_id, scope_id, emoji, count)
                VALUES (?, ?, ?, ?)""",
             (message_id, scope_id, emoji, int(count)),
         )
+    await ex.execute(
+        "UPDATE messages SET reaction_count = ? WHERE id = ?", (total, message_id)
+    )
 
 
 async def set_attachment_fresh_url(
@@ -308,7 +319,7 @@ async def image_attachments(
 MESSAGE_COLUMNS = (
     "m.id, m.scope_id, m.guild_id, m.channel_id, m.author_id, m.author_display, "
     "m.content, m.created_at, m.edited_at, m.deleted, m.reply_to_id, m.is_bot, "
-    "m.is_bot_self, m.attachment_count, m.embed_text, m.sticker_names"
+    "m.is_bot_self, m.attachment_count, m.embed_text, m.sticker_names, m.reaction_count"
 )
 
 
@@ -483,6 +494,42 @@ async def _like_search(
     )
     truncated = len(rows) > limit
     total = await db.scalar(f"SELECT COUNT(*) FROM messages m{where}", tuple(params))
+    return {"rows": rows[:limit], "total": int(total or 0), "truncated": truncated}
+
+
+async def popular_messages(
+    db: Executor,
+    scope_id: str,
+    *,
+    min_reactions: int = 1,
+    after: str | None = None,
+    before: str | None = None,
+    channel_ids: list[int] | None = None,
+    author_ids: list[int] | None = None,
+    include_bots: bool = False,
+    limit: int = 25,
+) -> dict[str, Any]:
+    """Messages ranked by total reactions (the "highlights" look-back)."""
+    limit = max(1, min(int(limit or 25), 50))
+    conditions, params = _filter_conditions(
+        scope_id=scope_id,
+        author_ids=author_ids,
+        channel_ids=channel_ids,
+        after=after,
+        before=before,
+        has_attachments=False,
+        include_bots=include_bots,
+    )
+    conditions.append("m.reaction_count >= ?")
+    params.append(max(0, int(min_reactions or 0)))
+    where = " WHERE " + " AND ".join(conditions)
+    total = await db.scalar(f"SELECT COUNT(*) FROM messages m{where}", tuple(params))
+    rows = await db.fetchall(
+        f"""SELECT {MESSAGE_COLUMNS} FROM messages m{where}
+            ORDER BY m.reaction_count DESC, m.created_at DESC LIMIT ?""",
+        (*params, limit + 1),
+    )
+    truncated = len(rows) > limit
     return {"rows": rows[:limit], "total": int(total or 0), "truncated": truncated}
 
 

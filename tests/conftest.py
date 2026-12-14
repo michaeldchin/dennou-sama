@@ -63,6 +63,7 @@ def seed_message(db: Database):
         attachment_count: int = 0,
         attachments: list[dict[str, Any]] | None = None,
         attachment_text: str = "",
+        reactions: dict[str, int] | None = None,
     ) -> None:
         row = {
             "id": message_id,
@@ -85,7 +86,7 @@ def seed_message(db: Database):
             "channel_name": "general",
             "attachment_text": attachment_text,
             "attachments": attachments or [],
-            "reactions": {},
+            "reactions": reactions or {},
         }
         async with db.atomic() as tx:
             await repo_messages.upsert_message(tx, row)
