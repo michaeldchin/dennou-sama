@@ -273,6 +273,82 @@ async def test_dsml_never_survives_a_stubborn_final_pass(ctx, settings):
     assert result.error is None
 
 
+@pytest.mark.asyncio
+async def test_tool_timeout_returns_error_to_model(ctx, settings):
+    registry = ToolRegistry()
+
+    async def slow_tool(ctx: Any) -> dict[str, Any]:
+        await asyncio.sleep(1)
+        return {"ok": True}
+
+    registry.register(
+        Tool(
+            name="slow_tool",
+            description="slow",
+            parameters=object_schema({}),
+            handler=slow_tool,
+        )
+    )
+    fast = settings.model_copy(update={"LLM_TOOL_TIMEOUT_SECONDS": 0.01})
+    llm = FakeLLM(
+        [
+            FakeMessage(tool_calls=[FakeToolCall("call_1", "slow_tool", "{}")]),
+            FakeMessage(content="after timeout"),
+        ]
+    )
+    runner = AgentRunner(llm, ctx.db, fast, registry, PromptBuilder(fast))
+    result = await runner.run(ctx, dynamic_system="d", request_text="hi")
+
+    assert result.text == "after timeout"
+    tool_message = next(m for m in llm.calls[1] if m.get("role") == "tool")
+    assert "timed out" in tool_message["content"]
+
+
+class BarrierLLM:
+    def __init__(self, expected: int) -> None:
+        self.expected = expected
+        self.active = 0
+        self.max_active = 0
+        self.both = asyncio.Event()
+
+    async def chat(self, messages, **kwargs) -> ChatResult:
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        if self.active >= self.expected:
+            self.both.set()
+        try:
+            await asyncio.wait_for(self.both.wait(), timeout=0.5)
+        finally:
+            self.active -= 1
+        return ChatResult(
+            message=FakeMessage(content="ok"),
+            model="fake",
+            prompt_tokens=1,
+            cached_tokens=0,
+            completion_tokens=1,
+            latency_ms=1,
+            cost_usd=0.0,
+        )
+
+
+@pytest.mark.asyncio
+async def test_multiple_requests_run_concurrently(ctx, settings):
+    from dataclasses import replace
+
+    llm = BarrierLLM(2)
+    runner = AgentRunner(llm, ctx.db, settings, _registry(), PromptBuilder(settings))
+    other = replace(ctx, requester_id=3, display_name="Ada", username="ada")
+
+    first, second = await asyncio.gather(
+        runner.run(ctx, dynamic_system="d", request_text="one"),
+        runner.run(other, dynamic_system="d", request_text="two"),
+    )
+
+    assert first.text == "ok"
+    assert second.text == "ok"
+    assert llm.max_active == 2
+
+
 class SlowFakeLLM(FakeLLM):
     async def chat(self, messages, **kwargs) -> ChatResult:
         await asyncio.sleep(0.02)

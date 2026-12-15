@@ -123,8 +123,10 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI-compatible endpoint. |
 | `DEEPSEEK_MODEL` | `deepseek-flash` | Model id. |
 | `LLM_THINKING` | `false` | Enable DeepSeek thinking mode (slower, pricier). |
-| `LLM_MAX_CONCURRENCY` | `3` | Global concurrent LLM calls. |
-| `LLM_TIMEOUT_SECONDS` | `90` | Per-call timeout. |
+| `LLM_MAX_CONCURRENCY` | `5` | Concurrent LLM calls (so multiple people can be answered at once). |
+| `LLM_TIMEOUT_SECONDS` | `60` | Per-call timeout. |
+| `LLM_REQUEST_TIMEOUT_SECONDS` | `90` | Hard cap for one user request, including queue wait and tools. |
+| `LLM_TOOL_TIMEOUT_SECONDS` | `30` | Max time one tool call may run; on timeout the model gets an error and can continue. |
 | `LLM_MAX_TOOL_ITERATIONS` | `6` | Tool-loop budget; final pass forces an answer. |
 | `LLM_TOOL_BUDGET_SECONDS` | `20` | Soft wall-clock budget for tool rounds; once reached the next pass answers without tools. |
 | `LLM_MAX_OUTPUT_TOKENS` | `1200` | Max completion tokens. |

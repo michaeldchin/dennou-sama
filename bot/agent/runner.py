@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 # Tool payloads are re-sent on every later model call, so oversized results
 # directly increase latency. Keep them compact and let the model narrow instead.
 MAX_TOOL_RESULT_CHARS = 24_000
+_TIMEOUT_ERRORS = (TimeoutError, vars(asyncio)["TimeoutError"])
 
 
 @dataclass(slots=True)
@@ -208,8 +209,21 @@ class AgentRunner:
         except (json.JSONDecodeError, ValueError):
             return _json({"error": "Invalid tool arguments (expected a JSON object)."})
 
+        tool_timeout = float(
+            getattr(self.settings, "LLM_TOOL_TIMEOUT_SECONDS", 30.0) or 0.0
+        )
         try:
-            value = await tool.handler(ctx, **arguments)
+            if tool_timeout > 0:
+                value = await asyncio.wait_for(
+                    tool.handler(ctx, **arguments), timeout=tool_timeout
+                )
+            else:
+                value = await tool.handler(ctx, **arguments)
+        except _TIMEOUT_ERRORS:
+            logger.warning("Tool %s timed out after %.1fs", name, tool_timeout)
+            return _json(
+                {"error": f"Tool {name} timed out after {tool_timeout:.0f}s."}
+            )
         except TypeError as exc:
             logger.warning("Tool %s bad arguments: %s", name, exc)
             return _json({"error": f"Invalid arguments for {name}: {exc}"})
