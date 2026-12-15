@@ -84,6 +84,16 @@ async def clear_scope_persona(ex: Executor, scope_id: str) -> bool:
     return True
 
 
+# --------------------------------------------------------------- silence mode
+async def is_silenced(ex: Executor) -> bool:
+    """True when the owner has globally paused non-owner requests."""
+    return await kv_get(ex, "silence_mode") == "1"
+
+
+async def set_silenced(ex: Executor, enabled: bool) -> None:
+    await kv_set(ex, "silence_mode", "1" if enabled else "0")
+
+
 # -------------------------------------------------------------------- blocklist
 async def block_user(ex: Executor, user_id: int, reason: str | None = None) -> None:
     await ex.execute(

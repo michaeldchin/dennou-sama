@@ -183,6 +183,7 @@ Owner only (ephemeral):
 - `/admin tasks list|delete|toggle`
 - `/admin reload-persona`
 - `/admin persona set|show|clear` — per-server personality context (layered on the base persona)
+- `/admin silence [enabled]` — pause non-owner requests while indexing/digests keep running
 - `/admin feature <name> [key] [value]` (optional-feature settings)
 - `/admin refresh-links [limit] [channel]` — regenerate fresh CDN links for stored images
 - `/admin digest-backfill [days]`
@@ -260,6 +261,11 @@ Per-server personality context is set by the owner with `/admin persona set <tex
 dynamic prompt. It sits on top of `config/persona.txt` and cannot override the
 safety, privacy, scope or tool-use rules. Each server has its own independent
 context.
+
+Silence mode (`/admin silence on|off`, or the `admin_set_silence` owner tool)
+globally ignores chat mentions/replies and slash commands from non-owners. The
+owner remains able to use the bot and admin commands. Message ingestion,
+backfill, digest generation and scheduled jobs continue running normally.
 
 The model only ever sees a small recent window of chat; anything historical must
 come from tools. Tool output is explicitly marked as data, not instructions.

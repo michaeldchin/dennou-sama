@@ -59,6 +59,33 @@ async def test_mentions_are_not_parsed_as_prefix_commands(settings, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_global_interaction_check_honors_silence_mode(settings, tmp_path):
+    from bot.client import BotApp
+    from bot.db import repo_settings
+
+    app = BotApp(settings.model_copy(update={"DB_PATH": str(tmp_path / "silence.db")}))
+    await app.setup_hook()
+    try:
+        async with app.db.atomic() as tx:
+            await repo_settings.set_silenced(tx, True)
+
+        response = _Response()
+        interaction = SimpleNamespace(
+            guild_id=100, user=SimpleNamespace(id=2), response=response
+        )
+        assert await app.tree.interaction_check(interaction) is False
+        assert response.messages
+
+        owner_response = _Response()
+        owner = SimpleNamespace(
+            guild_id=100, user=SimpleNamespace(id=1), response=owner_response
+        )
+        assert await app.tree.interaction_check(owner) is True
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
 async def test_interactive_gate_tracks_active_chats(settings, tmp_path):
     from bot.client import BotApp
 
@@ -87,9 +114,11 @@ async def test_refresh_links_command_registered(settings, tmp_path):
         admin = app.tree.get_command("admin")
         assert admin is not None
         assert any(command.name == "refresh-links" for command in admin.commands)
+        assert any(command.name == "silence" for command in admin.commands)
         persona = next(command for command in admin.commands if command.name == "persona")
         assert {command.name for command in persona.commands} == {"set", "show", "clear"}
         assert app.registry.get("admin_set_persona") is not None
+        assert app.registry.get("admin_set_silence") is not None
         assert app.registry.get("admin_refresh_links") is not None
     finally:
         await app.close()

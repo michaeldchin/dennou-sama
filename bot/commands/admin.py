@@ -226,6 +226,30 @@ def setup(bot: Any) -> None:
         bot.prompts.reload_persona()
         await interaction.response.send_message("Persona reloaded.", ephemeral=True)
 
+    @admin.command(
+        name="silence",
+        description="Show or toggle silence mode (blocks non-owner requests; background jobs keep running).",
+    )
+    @OWNER_ONLY
+    @app_commands.describe(
+        enabled="True to silence non-owner requests; false to resume. Omit to show status."
+    )
+    async def admin_silence(
+        interaction: discord.Interaction, enabled: bool | None = None
+    ) -> None:
+        if enabled is None:
+            current = await repo_settings.is_silenced(bot.db)
+            await interaction.response.send_message(
+                f"Silence mode is {'ON' if current else 'OFF'}.", ephemeral=True
+            )
+            return
+        async with bot.db.atomic() as tx:
+            await repo_settings.set_silenced(tx, enabled)
+        await interaction.response.send_message(
+            f"Silence mode {'enabled' if enabled else 'disabled'}.",
+            ephemeral=True,
+        )
+
     persona = app_commands.Group(
         name="persona", description="Owner-only per-server personality context."
     )

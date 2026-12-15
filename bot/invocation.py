@@ -60,6 +60,8 @@ class InvocationHandler:
 
     async def refuse_non_owner_dm(self, message: discord.Message) -> None:
         """Send at most one refusal per user per cooldown window; never calls the LLM."""
+        if await repo_settings.is_silenced(self.bot.db):
+            return
         cooldown = int(self.bot.settings.DM_REFUSAL_COOLDOWN_SECONDS)
         now = time.monotonic()
         last = self._dm_refusal_sent.get(message.author.id)
@@ -104,6 +106,16 @@ class InvocationHandler:
 
     # ---------------------------------------------------------------- handling
     async def _handle(self, message: discord.Message, *, scope_id: str, is_dm: bool) -> None:
+        if (
+            message.author.id != self.bot.settings.OWNER_USER_ID
+            and await repo_settings.is_silenced(self.bot.db)
+        ):
+            logger.debug(
+                "Silence mode: ignoring request from user=%s scope=%s",
+                message.author.id,
+                scope_id,
+            )
+            return
         self.bot.begin_interactive()
         try:
             try:

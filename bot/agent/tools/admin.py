@@ -95,6 +95,18 @@ def register(registry: ToolRegistry) -> None:
         handler=admin_remove_alias, owner_only=True,
     ))
     registry.register(Tool(
+        name="admin_set_silence",
+        description=(
+            "Owner-only: show or toggle global silence mode. When on, the bot ignores "
+            "requests from non-owners while indexing, backfill, digests and scheduled "
+            "jobs keep running. Omit enabled to read the current status."
+        ),
+        parameters=object_schema({
+            "enabled": boolean("True to silence non-owner requests; false to resume."),
+        }),
+        handler=admin_set_silence, owner_only=True,
+    ))
+    registry.register(Tool(
         name="admin_set_persona",
         description=(
             "Owner-only: set or clear this server's extra personality/context (layered "
@@ -304,6 +316,14 @@ async def admin_remove_alias(ctx: Any, user_id: int, alias: str) -> dict[str, An
     async with ctx.db.atomic() as tx:
         removed = await repo_users.remove_alias(tx, ctx.scope_id, int(user_id), alias)
     return {"ok": removed, "user_id": int(user_id), "alias": alias}
+
+
+async def admin_set_silence(ctx: Any, enabled: bool | None = None) -> dict[str, Any]:
+    if enabled is None:
+        return {"silence_mode": await repo_settings.is_silenced(ctx.db)}
+    async with ctx.db.atomic() as tx:
+        await repo_settings.set_silenced(tx, bool(enabled))
+    return {"ok": True, "silence_mode": bool(enabled)}
 
 
 async def admin_set_persona(

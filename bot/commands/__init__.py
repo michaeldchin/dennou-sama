@@ -31,6 +31,15 @@ async def setup_commands(bot: Any) -> None:
                 ephemeral=True,
             )
             return False
+        if (
+            interaction.user.id != bot.settings.OWNER_USER_ID
+            and await repo_settings.is_silenced(bot.db)
+        ):
+            await interaction.response.send_message(
+                "The bot is in silence mode and isn't accepting requests right now.",
+                ephemeral=True,
+            )
+            return False
         if interaction.user.id != bot.settings.OWNER_USER_ID and await repo_settings.is_blocked(
             bot.db, interaction.user.id
         ):
