@@ -10,8 +10,9 @@ import discord
 from discord import app_commands
 
 from ..agent.tools import images as image_tools
-from ..db import repo_calendar, repo_reminders, repo_users
+from ..db import repo_calendar, repo_preferences, repo_reminders, repo_users
 from ..timeutil import get_zone, local_str
+from ..validation import validate_injected_text
 from .helpers import build_ctx, is_owner, scope_id_for
 
 COMMON_TIMEZONES = [
@@ -57,6 +58,7 @@ HELP_TEXT = """**What I can do**
 • Mention me (@Historian) with a request, or reply to one of my messages.
 • Add aliases with `/alias add` so I recognise real names ("Robert" → @bobby).
 • Set your timezone with `/tz set` for correct dates in answers.
+• Set how I respond to you with `/preference set reply in simple Japanese`.
 • `/calendar` and `/reminders` list things without using AI credits.
 
 **Example prompts**
@@ -330,6 +332,73 @@ def setup(bot: Any) -> None:
             f"Owner: {'yes — limits do not apply' if info['is_owner'] else 'no'}",
             ephemeral=True,
         )
+
+    preference_group = app_commands.Group(
+        name="preference",
+        description="Persistent instructions for how the bot should respond to you.",
+    )
+
+    @preference_group.command(
+        name="set",
+        description="Set how the bot should respond to you in this server (persists until changed).",
+    )
+    @app_commands.describe(
+        text="How you want to be answered, e.g. 'reply in Japanese' or 'be blunt' (max 500 chars)."
+    )
+    async def preference_set(interaction: discord.Interaction, text: str) -> None:
+        scope = scope_id_for(interaction)
+        cleaned = (text or "").strip()
+        problem = validate_injected_text(cleaned, label="Preference")
+        if problem:
+            await interaction.response.send_message(problem, ephemeral=True)
+            return
+        try:
+            async with bot.db.atomic() as tx:
+                await repo_preferences.set_preference(
+                    tx,
+                    scope,
+                    interaction.user.id,
+                    cleaned,
+                    updated_by=interaction.user.id,
+                )
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "Saved your response preference for this server. It applies until you "
+            "change or clear it.",
+            ephemeral=True,
+        )
+
+    @preference_group.command(
+        name="show", description="Show your persistent response preference here."
+    )
+    async def preference_show(interaction: discord.Interaction) -> None:
+        scope = scope_id_for(interaction)
+        text = await repo_preferences.get_preference(bot.db, scope, interaction.user.id)
+        if not text:
+            await interaction.response.send_message(
+                "No response preference set here.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            ("Your response preference:\n" + text)[:1900], ephemeral=True
+        )
+
+    @preference_group.command(
+        name="clear", description="Clear your persistent response preference here."
+    )
+    async def preference_clear(interaction: discord.Interaction) -> None:
+        scope = scope_id_for(interaction)
+        async with bot.db.atomic() as tx:
+            removed = await repo_preferences.clear_preference(
+                tx, scope, interaction.user.id
+            )
+        await interaction.response.send_message(
+            "Cleared." if removed else "Nothing to clear.", ephemeral=True
+        )
+
+    bot.tree.add_command(preference_group)
 
     bot.tree.add_command(usage_group)
 

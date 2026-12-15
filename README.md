@@ -164,6 +164,7 @@ Everyone:
 - `/help` — capabilities + examples
 - `/alias add|remove|list` — manage aliases (owner may manage anyone's)
 - `/tz set <IANA>` — personal timezone
+- `/preference set|show|clear` — persistent instructions for how the bot responds to you in this server
 - `/reminders` — your pending reminders
 - `/calendar [days]` — upcoming events in this scope
 - `/usage me` — requests today and limits
@@ -283,6 +284,17 @@ scope:
   `user_id`, in a separate `# PERSONAL MEMORIES ABOUT THE REQUESTER` section.
   Use for one person's own preferences: "reply to me in simple Japanese",
   "I'm vegetarian", "call me Mike".
+
+### Response preferences
+
+Separate from ordinary memories, each person can store one **response
+preference** per scope (server/DM): language, tone, length, bluntness, how to
+address them, etc. It is stored in `response_preferences`, injected on every
+request as `# RESPONSE PREFERENCE (persistent; set by the requester)`, and
+persists until changed or cleared (never pushed out by newer memories).
+
+Users can manage it with `/preference set|show|clear`, or simply ask the bot in
+chat — it calls `response_preference_save` / `response_preference_clear`.
 
 Rules enforced in code, not by the prompt:
 
