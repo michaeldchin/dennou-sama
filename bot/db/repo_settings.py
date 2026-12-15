@@ -49,6 +49,51 @@ async def kv_get_float(ex: Executor, key: str, default: float) -> float:
         return default
 
 
+# ------------------------------------------------------------ scope personas
+SCOPE_PERSONA_MAX_CHARS = 2000
+
+
+def _scope_persona_key(scope_id: str) -> str:
+    return f"scope_persona:{scope_id}"
+
+
+async def get_scope_persona(ex: Executor, scope_id: str) -> str | None:
+    """Owner-configured extra personality/context for one scope (server/DM)."""
+    value = await kv_get(ex, _scope_persona_key(scope_id))
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+async def set_scope_persona(ex: Executor, scope_id: str, text: str) -> None:
+    cleaned = (text or "").strip()
+    if not cleaned:
+        raise ValueError("Personality context cannot be empty.")
+    if len(cleaned) > SCOPE_PERSONA_MAX_CHARS:
+        raise ValueError(
+            f"Personality context is too long (max {SCOPE_PERSONA_MAX_CHARS} characters)."
+        )
+    await kv_set(ex, _scope_persona_key(scope_id), cleaned)
+
+
+async def clear_scope_persona(ex: Executor, scope_id: str) -> bool:
+    if await get_scope_persona(ex, scope_id) is None:
+        return False
+    await kv_delete(ex, _scope_persona_key(scope_id))
+    return True
+
+
+# --------------------------------------------------------------- silence mode
+async def is_silenced(ex: Executor) -> bool:
+    """True when the owner has globally paused non-owner requests."""
+    return await kv_get(ex, "silence_mode") == "1"
+
+
+async def set_silenced(ex: Executor, enabled: bool) -> None:
+    await kv_set(ex, "silence_mode", "1" if enabled else "0")
+
+
 # -------------------------------------------------------------------- blocklist
 async def block_user(ex: Executor, user_id: int, reason: str | None = None) -> None:
     await ex.execute(
