@@ -1,4 +1,4 @@
-# Discord AI Bot — "Chat Historian + Personal Assistant"
+# Discord AI Bot — Dennou-sama
 
 A single-process Python Discord bot for a small private friend server (~20
 people). It ingests all the message history it can see into a local SQLite
