@@ -55,16 +55,16 @@ HELP_TEXT = """**What I can do**
 • General help: writing, code, math, brainstorming.
 
 **Tips**
-• Mention me (@Historian) with a request, or reply to one of my messages.
+• Mention me (@Dennou-sama) with a request, or reply to one of my messages.
 • Add aliases with `/alias add` so I recognise real names ("Robert" → @bobby).
 • Set your timezone with `/tz set` for correct dates in answers.
 • Set how I respond to you with `/preference set reply in simple Japanese`.
 • `/calendar` and `/reminders` list things without using AI credits.
 
 **Example prompts**
-• "@Historian what did we decide about the trip?"
-• "@Historian summarize #general yesterday in 5 bullets"
-• "@Historian remind me Friday at 5 to buy snacks"
+• "@Dennou-sama what did we decide about the trip?"
+• "@Dennou-sama summarize #general yesterday in 5 bullets"
+• "@Dennou-sama remind me Friday at 5 to buy snacks"
 """
 
 
