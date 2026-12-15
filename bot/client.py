@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 import discord
 from discord.ext import commands
 
@@ -94,6 +95,24 @@ class BotApp(commands.Bot):
         await self._interactive_idle.wait()
 
     # ------------------------------------------------------------- lifecycle
+    async def login(self, token: str) -> None:
+        await super().login(token)
+        self._configure_http_timeout()
+
+    def _configure_http_timeout(self) -> None:
+        # discord.py creates an aiohttp session with no total timeout (5-minute
+        # aiohttp default). Bound REST calls so typing/sends/fetches cannot wedge.
+        session = getattr(self.http, "_HTTPClient__session", None)
+        if not isinstance(session, aiohttp.ClientSession):
+            return
+        seconds = float(
+            getattr(self.settings, "DISCORD_HTTP_TIMEOUT_SECONDS", 30.0) or 30.0
+        )
+        try:
+            session._timeout = aiohttp.ClientTimeout(total=seconds, connect=10.0)
+        except Exception:  # noqa: BLE001
+            logger.debug("Could not set Discord HTTP timeout", exc_info=True)
+
     async def setup_hook(self) -> None:
         await self.db.connect()
         await self.features.load()
@@ -108,6 +127,7 @@ class BotApp(commands.Bot):
 
     async def on_ready_setup(self) -> None:
         """Called once from the ingestion on_ready listener."""
+        self._configure_http_timeout()
         await self.sync_commands()
         self.backfill.start()
         await self.scheduler.reload_reminders()

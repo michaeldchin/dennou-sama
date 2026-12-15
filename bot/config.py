@@ -95,6 +95,8 @@ class Settings(BaseSettings):
     # Misc -------------------------------------------------------------------
     LOG_LEVEL: str = "INFO"
     HEARTBEAT_SECONDS: int = 60
+    # Discord REST calls (typing, sends, fetches) time out after this many seconds.
+    DISCORD_HTTP_TIMEOUT_SECONDS: float = 30.0
     DM_REFUSAL_COOLDOWN_SECONDS: int = 600
 
     @field_validator("OWNER_USER_ID", mode="before")

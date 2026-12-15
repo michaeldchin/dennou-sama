@@ -23,6 +23,8 @@ BOT_MENTION_TEMPLATE = r"<@!?{user_id}>"
 USER_MENTION_RE = re.compile(r"<@!?(\d+)>")
 CHANNEL_MENTION_RE = re.compile(r"<#(\d+)>")
 MAX_REQUEST_CHARS = 4000
+SEND_TIMEOUT_SECONDS = 20.0
+_TIMEOUT_ERRORS = (TimeoutError, vars(asyncio)["TimeoutError"])
 
 FRIENDLY_ERROR = "Something went wrong on my end. I've logged it — try again in a moment."
 BUSY_NOTICE = "One moment — I'm busy with another request, so you're queued up."
@@ -69,9 +71,14 @@ class InvocationHandler:
             return
         self._dm_refusal_sent[message.author.id] = now
         try:
-            await message.channel.send(
-                REFUSAL, allowed_mentions=discord.AllowedMentions.none()
+            await asyncio.wait_for(
+                message.channel.send(
+                    REFUSAL, allowed_mentions=discord.AllowedMentions.none()
+                ),
+                timeout=SEND_TIMEOUT_SECONDS,
             )
+        except _TIMEOUT_ERRORS:
+            logger.debug("DM refusal send timed out for %s", message.author.id)
         except discord.HTTPException:
             logger.debug("Could not send DM refusal to %s", message.author.id)
 
@@ -117,17 +124,26 @@ class InvocationHandler:
             )
             return
         self.bot.begin_interactive()
+        request_timeout = float(
+            getattr(self.bot.settings, "LLM_REQUEST_TIMEOUT_SECONDS", 90.0) or 90.0
+        )
         try:
             try:
-                await self._handle_inner(message, scope_id=scope_id, is_dm=is_dm)
+                await asyncio.wait_for(
+                    self._handle_inner(message, scope_id=scope_id, is_dm=is_dm),
+                    timeout=request_timeout,
+                )
+            except _TIMEOUT_ERRORS:
+                logger.warning(
+                    "Request timed out for user %s in %s", message.author.id, scope_id
+                )
+                await _send_text(
+                    message.channel,
+                    "That took too long, so I stopped. Try a narrower question.",
+                )
             except Exception:  # noqa: BLE001 - handlers must never crash the client
                 logger.exception("Invocation failed for message %s", message.id)
-                try:
-                    await message.channel.send(
-                        FRIENDLY_ERROR, allowed_mentions=discord.AllowedMentions.none()
-                    )
-                except discord.HTTPException:
-                    pass
+                await _send_text(message.channel, FRIENDLY_ERROR)
                 await self.bot.notify_owner(f"Invocation error in {scope_id}: see logs.")
         finally:
             self.bot.end_interactive()
@@ -147,9 +163,7 @@ class InvocationHandler:
                         await message.add_reaction("🚫")
                     except discord.HTTPException:
                         pass
-                await message.channel.send(
-                    decision.message, allowed_mentions=discord.AllowedMentions.none()
-                )
+                await _send_text(message.channel, decision.message)
                 return
 
         member = message.author if isinstance(message.author, discord.Member) else None
@@ -185,38 +199,22 @@ class InvocationHandler:
             nonlocal busy_sent
             if not busy_sent:
                 busy_sent = True
-                await message.channel.send(
-                    BUSY_NOTICE, allowed_mentions=discord.AllowedMentions.none()
-                )
+                await _send_text(message.channel, BUSY_NOTICE)
 
         started = time.monotonic()
-        try:
-            async with message.channel.typing():
-                run = await asyncio.wait_for(
-                    self.bot.runner.run(
-                        ctx,
-                        dynamic_system=dynamic_system,
-                        request_text=request_text,
-                        conversation=conversation,
-                        kind="chat",
-                        busy_notifier=busy_notifier,
-                    ),
-                    timeout=float(
-                        getattr(settings, "LLM_REQUEST_TIMEOUT_SECONDS", 90.0) or 90.0
-                    ),
-                )
-        except TimeoutError:
-            logger.warning("Request timed out for user %s in %s", message.author.id, scope_id)
-            await message.channel.send(
-                "That took too long, so I stopped. Try a narrower question.",
-                allowed_mentions=discord.AllowedMentions.none(),
+        async with message.channel.typing():
+            run = await self.bot.runner.run(
+                ctx,
+                dynamic_system=dynamic_system,
+                request_text=request_text,
+                conversation=conversation,
+                kind="chat",
+                busy_notifier=busy_notifier,
             )
-            return
 
         if run.error:
-            await message.channel.send(
-                "I'm having trouble thinking right now. Try again in a bit.",
-                allowed_mentions=discord.AllowedMentions.none(),
+            await _send_text(
+                message.channel, "I'm having trouble thinking right now. Try again in a bit."
             )
             return
 
@@ -395,16 +393,42 @@ async def send_reply(
     content = formatted or None
     try:
         if files:
-            await message.reply(content, files=files, **reply_kwargs)
+            coro = message.reply(content, files=files, **reply_kwargs)
         else:
-            await message.reply(content, **reply_kwargs)
+            coro = message.reply(content, **reply_kwargs)
+        await asyncio.wait_for(coro, timeout=SEND_TIMEOUT_SECONDS)
+    except _TIMEOUT_ERRORS:
+        logger.warning("Reply send timed out (files=%d)", len(files))
+        suffix = "\n(Couldn't attach the image.)" if files else ""
+        await _send_text(
+            message.channel,
+            (formatted + suffix).strip() or "(Couldn't send that.)",
+        )
     except discord.HTTPException:
         logger.exception("Reply failed (files=%d); falling back to text", len(files))
         suffix = "\n(Couldn't attach the image.)" if files else ""
-        try:
-            await message.channel.send(
-                (formatted + suffix).strip() or "(Couldn't send that.)",
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-        except discord.HTTPException:
-            logger.exception("Fallback send failed")
+        await _send_text(
+            message.channel,
+            (formatted + suffix).strip() or "(Couldn't send that.)",
+        )
+
+
+async def _send_text(
+    channel: Any, content: str, *, wait_seconds: float = SEND_TIMEOUT_SECONDS
+) -> bool:
+    """Send a plain text message with a hard timeout; never raises."""
+    try:
+        await asyncio.wait_for(
+            channel.send(
+                content, allowed_mentions=discord.AllowedMentions.none()
+            ),
+            timeout=wait_seconds,
+        )
+        return True
+    except _TIMEOUT_ERRORS:
+        logger.warning("Discord send timed out after %.0fs", wait_seconds)
+    except discord.HTTPException:
+        logger.exception("Discord send failed")
+    except Exception:  # noqa: BLE001 - send helpers must not crash callers
+        logger.exception("Unexpected error sending Discord message")
+    return False

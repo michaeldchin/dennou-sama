@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import timedelta
@@ -19,6 +20,10 @@ from .formatting import format_reply
 from .timeutil import from_iso, get_zone, now_iso, now_utc, parse_iso
 
 logger = logging.getLogger(__name__)
+
+REMINDER_TIMEOUT_SECONDS = 25.0
+DISCORD_CALL_TIMEOUT_SECONDS = 20.0
+_TIMEOUT_ERRORS = (TimeoutError, vars(asyncio)["TimeoutError"])
 
 
 class BotScheduler:
@@ -108,7 +113,13 @@ class BotScheduler:
         try:
             rows = await repo_reminders.due_pending(self.db, now_iso(), limit=100)
             for row in rows:
-                await self.deliver_reminder(int(row["id"]))
+                try:
+                    await asyncio.wait_for(
+                        self.deliver_reminder(int(row["id"])),
+                        timeout=REMINDER_TIMEOUT_SECONDS,
+                    )
+                except _TIMEOUT_ERRORS:
+                    logger.warning("Reminder %s delivery timed out", row["id"])
         except Exception:  # noqa: BLE001
             logger.exception("Reminder sweep failed")
 
@@ -140,7 +151,13 @@ class BotScheduler:
                 everyone=False, roles=False, users=[discord.Object(id=user_id)]
             )
         try:
-            await channel.send(content, allowed_mentions=allowed)
+            await asyncio.wait_for(
+                channel.send(content, allowed_mentions=allowed),
+                timeout=DISCORD_CALL_TIMEOUT_SECONDS,
+            )
+        except _TIMEOUT_ERRORS:
+            logger.warning("Timed out delivering reminder %s", reminder_id)
+            return
         except discord.HTTPException:
             logger.exception("Failed to deliver reminder %s", reminder_id)
             return
@@ -173,7 +190,13 @@ class BotScheduler:
             )
             now = now_utc()
             for row in rows:
-                await self._maybe_notify_event(row, now)
+                try:
+                    await asyncio.wait_for(
+                        self._maybe_notify_event(row, now),
+                        timeout=REMINDER_TIMEOUT_SECONDS,
+                    )
+                except _TIMEOUT_ERRORS:
+                    logger.warning("Event reminder %s timed out", row["id"])
         except Exception:  # noqa: BLE001
             logger.exception("Event reminder sweep failed")
 
@@ -207,7 +230,13 @@ class BotScheduler:
             if row["location"]:
                 text += f" Location: {row['location']}"
             try:
-                await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+                await asyncio.wait_for(
+                    channel.send(text, allowed_mentions=discord.AllowedMentions.none()),
+                    timeout=DISCORD_CALL_TIMEOUT_SECONDS,
+                )
+            except _TIMEOUT_ERRORS:
+                logger.warning("Event reminder send timed out for %s", row["id"])
+                continue
             except discord.HTTPException:
                 logger.exception("Failed to post event reminder for %s", row["id"])
                 continue
@@ -371,7 +400,13 @@ class BotScheduler:
         if channel is not None:
             return channel
         try:
-            return await self.bot.fetch_channel(channel_id)
+            return await asyncio.wait_for(
+                self.bot.fetch_channel(channel_id),
+                timeout=DISCORD_CALL_TIMEOUT_SECONDS,
+            )
+        except _TIMEOUT_ERRORS:
+            logger.warning("Timed out resolving channel %s", channel_id)
+            return None
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             return None
 

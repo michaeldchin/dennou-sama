@@ -67,22 +67,22 @@ def setup(bot: Any) -> None:
         per_day: int | None = None,
         daily_budget_usd: float | None = None,
     ) -> None:
+        if per_day is not None and per_day < 1:
+            await interaction.response.send_message(
+                "per_day must be at least 1.", ephemeral=True
+            )
+            return
+        if daily_budget_usd is not None and daily_budget_usd < 0:
+            await interaction.response.send_message(
+                "daily_budget_usd cannot be negative.", ephemeral=True
+            )
+            return
         changed = False
         async with bot.db.atomic() as tx:
             if per_day is not None:
-                if per_day < 1:
-                    await interaction.response.send_message(
-                        "per_day must be at least 1.", ephemeral=True
-                    )
-                    return
                 await repo_settings.kv_set(tx, "limit_per_day", per_day)
                 changed = True
             if daily_budget_usd is not None:
-                if daily_budget_usd < 0:
-                    await interaction.response.send_message(
-                        "daily_budget_usd cannot be negative.", ephemeral=True
-                    )
-                    return
                 await repo_settings.kv_set(
                     tx, "daily_budget_usd", f"{daily_budget_usd:.2f}"
                 )
