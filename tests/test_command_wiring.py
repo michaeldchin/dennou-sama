@@ -87,6 +87,9 @@ async def test_refresh_links_command_registered(settings, tmp_path):
         admin = app.tree.get_command("admin")
         assert admin is not None
         assert any(command.name == "refresh-links" for command in admin.commands)
+        persona = next(command for command in admin.commands if command.name == "persona")
+        assert {command.name for command in persona.commands} == {"set", "show", "clear"}
+        assert app.registry.get("admin_set_persona") is not None
         assert app.registry.get("admin_refresh_links") is not None
     finally:
         await app.close()

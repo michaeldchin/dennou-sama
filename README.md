@@ -182,6 +182,7 @@ Owner only (ephemeral):
 - `/admin backfill [channel]`, `/admin backfill-status`
 - `/admin tasks list|delete|toggle`
 - `/admin reload-persona`
+- `/admin persona set|show|clear` — per-server personality context (layered on the base persona)
 - `/admin feature <name> [key] [value]` (optional-feature settings)
 - `/admin refresh-links [limit] [channel]` — regenerate fresh CDN links for stored images
 - `/admin digest-backfill [days]`
@@ -249,8 +250,16 @@ The system prompt is split in two:
 
 1. **Static** (persona + rules + output/safety rules) — byte-identical between
    requests so DeepSeek's automatic prefix cache hits.
-2. **Dynamic** (current time, requester, roster, channels, memories, feature
-   snippets, recent conversation) — appended after the static block.
+2. **Dynamic** (current time, requester, roster, channels, memories, owner-set
+   server personality, feature snippets, recent conversation) — appended after the
+   static block.
+
+Per-server personality context is set by the owner with `/admin persona set <text>`
+(or `show`/`clear`, or the equivalent owner-only admin tool). It is stored in
+`kv_settings` per scope and rendered as a `# SERVER PERSONALITY` section in the
+dynamic prompt. It sits on top of `config/persona.txt` and cannot override the
+safety, privacy, scope or tool-use rules. Each server has its own independent
+context.
 
 The model only ever sees a small recent window of chat; anything historical must
 come from tools. Tool output is explicitly marked as data, not instructions.

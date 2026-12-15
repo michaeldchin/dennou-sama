@@ -13,7 +13,7 @@ from typing import Any
 import discord
 
 from .agent.context import ToolContext
-from .db import repo_memory, repo_messages, repo_users
+from .db import repo_memory, repo_messages, repo_settings, repo_users
 from .formatting import format_reply
 from .timeutil import dm_scope, get_zone, guild_scope
 
@@ -252,6 +252,9 @@ class InvocationHandler:
         memories = await repo_memory.list_memories(
             self.bot.db, ctx.scope_id, viewer_id=ctx.requester_id, limit=20
         )
+        server_persona = await repo_settings.get_scope_persona(
+            self.bot.db, ctx.scope_id
+        )
 
         if is_dm:
             scope_label = (
@@ -272,6 +275,7 @@ class InvocationHandler:
             channels=channels,
             memories=memories,
             feature_snippets=self.bot.features.prompt_snippets(),
+            server_persona=server_persona,
         )
 
     async def _build_conversation(

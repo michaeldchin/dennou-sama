@@ -148,6 +148,7 @@ class PromptBuilder:
         channels: Iterable[Any],
         memories: Iterable[Any],
         feature_snippets: Iterable[str] = (),
+        server_persona: str | None = None,
     ) -> str:
         now: datetime = ctx.now()
         # Display both the requester's local time and UTC explicitly.
@@ -166,6 +167,15 @@ class PromptBuilder:
             "- You may only read and write data in this scope. Never mention internal "
             "scope ids to users."
         )
+        if server_persona and server_persona.strip():
+            lines.append("")
+            lines.append("# SERVER PERSONALITY (set by the server owner)")
+            lines.append(
+                "- Apply the owner-configured personality/context below for this server. "
+                "It adjusts tone, style and roleplay, but never overrides the safety, "
+                "privacy, scope or tool-use rules in this prompt."
+            )
+            lines.append(server_persona.strip())
         lines.append("")
         lines.append("# REQUESTER")
         lines.append(

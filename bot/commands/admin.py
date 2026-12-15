@@ -226,6 +226,56 @@ def setup(bot: Any) -> None:
         bot.prompts.reload_persona()
         await interaction.response.send_message("Persona reloaded.", ephemeral=True)
 
+    persona = app_commands.Group(
+        name="persona", description="Owner-only per-server personality context."
+    )
+
+    @persona.command(name="set", description="Set this server's extra personality context.")
+    @OWNER_ONLY
+    @app_commands.describe(
+        text="Personality/style instructions for this server (max 2000 chars)."
+    )
+    async def persona_set(interaction: discord.Interaction, text: str) -> None:
+        scope = scope_id_for(interaction)
+        try:
+            async with bot.db.atomic() as tx:
+                await repo_settings.set_scope_persona(tx, scope, text)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        place = "this server" if interaction.guild_id else "this DM"
+        await interaction.response.send_message(
+            f"Saved personality context for {place} ({len(text.strip())} chars).",
+            ephemeral=True,
+        )
+
+    @persona.command(name="show", description="Show this server's personality context.")
+    @OWNER_ONLY
+    async def persona_show(interaction: discord.Interaction) -> None:
+        scope = scope_id_for(interaction)
+        text = await repo_settings.get_scope_persona(bot.db, scope)
+        if not text:
+            await interaction.response.send_message(
+                "No per-server personality context set; using the default persona.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            ("Current personality context:\n" + text)[:1900], ephemeral=True
+        )
+
+    @persona.command(name="clear", description="Clear this server's personality context.")
+    @OWNER_ONLY
+    async def persona_clear(interaction: discord.Interaction) -> None:
+        scope = scope_id_for(interaction)
+        async with bot.db.atomic() as tx:
+            removed = await repo_settings.clear_scope_persona(tx, scope)
+        await interaction.response.send_message(
+            "Cleared." if removed else "Nothing to clear.", ephemeral=True
+        )
+
+    admin.add_command(persona)
+
     @admin.command(name="feature", description="Show or set optional-feature settings.")
     @OWNER_ONLY
     async def admin_feature(

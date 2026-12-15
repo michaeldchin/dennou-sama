@@ -300,6 +300,7 @@ class BotScheduler:
         memories = await repo_memory.list_memories(
             self.db, scope_id, viewer_id=ctx.requester_id, limit=20
         )
+        server_persona = await repo_settings.get_scope_persona(self.db, scope_id)
         dynamic = self.bot.prompts.build_dynamic_system(
             ctx,
             scope_label="Scheduled automation for this scope.",
@@ -307,6 +308,7 @@ class BotScheduler:
             channels=channels,
             memories=memories,
             feature_snippets=self.bot.features.prompt_snippets(),
+            server_persona=server_persona,
         )
         run = await self.bot.runner.run(
             ctx, dynamic_system=dynamic, request_text=prompt, kind="scheduled"

@@ -95,6 +95,18 @@ def register(registry: ToolRegistry) -> None:
         handler=admin_remove_alias, owner_only=True,
     ))
     registry.register(Tool(
+        name="admin_set_persona",
+        description=(
+            "Owner-only: set or clear this server's extra personality/context (layered "
+            "on top of the base persona). Pass clear=true to remove it."
+        ),
+        parameters=object_schema({
+            "text": string("Personality/style context for this server (max 2000 chars)."),
+            "clear": boolean("Remove this server's personality context instead."),
+        }),
+        handler=admin_set_persona, owner_only=True,
+    ))
+    registry.register(Tool(
         name="admin_backfill",
         description=(
             "Owner-only: (re)crawl message history. Without channel_ids it re-crawls all "
@@ -292,6 +304,22 @@ async def admin_remove_alias(ctx: Any, user_id: int, alias: str) -> dict[str, An
     async with ctx.db.atomic() as tx:
         removed = await repo_users.remove_alias(tx, ctx.scope_id, int(user_id), alias)
     return {"ok": removed, "user_id": int(user_id), "alias": alias}
+
+
+async def admin_set_persona(
+    ctx: Any, text: str | None = None, clear: bool = False
+) -> dict[str, Any]:
+    if clear:
+        async with ctx.db.atomic() as tx:
+            removed = await repo_settings.clear_scope_persona(tx, ctx.scope_id)
+        return {"ok": True, "cleared": removed}
+    try:
+        cleaned = (text or "").strip()
+        async with ctx.db.atomic() as tx:
+            await repo_settings.set_scope_persona(tx, ctx.scope_id, cleaned)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    return {"ok": True, "characters": len(cleaned)}
 
 
 async def admin_backfill(
