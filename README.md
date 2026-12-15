@@ -136,6 +136,7 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `BACKUP_DIR` | `/app/data/backups` | Nightly backups. |
 | `BACKUP_KEEP` | `14` | Backups retained. |
 | `BACKUP_HOUR_LOCAL` | `3` | Nightly backup hour (server TZ). |
+| `DISCORD_HTTP_TIMEOUT_SECONDS` | `30` | Discord REST call timeout (typing, sends, fetches). |
 | `RESPOND_CHANNEL_IDS` | empty | If set, respond only in these channels/thread parents (still ingests all). |
 | `RESPOND_TO_REPLIES` | `true` | Replying to a bot message invokes it. |
 | `USER_RATE_LIMIT_PER_DAY` | `300` | Requests per user per local day (no hourly limit). |
