@@ -42,8 +42,12 @@ class Settings(BaseSettings):
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
     DEEPSEEK_MODEL: str = "deepseek-flash"
     LLM_THINKING: bool = False
-    LLM_MAX_CONCURRENCY: int = 3
-    LLM_TIMEOUT_SECONDS: int = 90
+    LLM_MAX_CONCURRENCY: int = 5
+    LLM_TIMEOUT_SECONDS: int = 60
+    # Hard cap on one user request, including queueing and tool execution.
+    LLM_REQUEST_TIMEOUT_SECONDS: float = 90.0
+    # Max time one tool call may run before the model gets a timeout error.
+    LLM_TOOL_TIMEOUT_SECONDS: float = 30.0
     LLM_MAX_TOOL_ITERATIONS: int = 6
     # Stop starting new tool rounds after this long and answer with what we have.
     LLM_TOOL_BUDGET_SECONDS: float = 20.0

@@ -201,7 +201,9 @@ class InvocationHandler:
                         kind="chat",
                         busy_notifier=busy_notifier,
                     ),
-                    timeout=float(settings.LLM_TIMEOUT_SECONDS) * 3 + 30,
+                    timeout=float(
+                        getattr(settings, "LLM_REQUEST_TIMEOUT_SECONDS", 90.0) or 90.0
+                    ),
                 )
         except TimeoutError:
             logger.warning("Request timed out for user %s in %s", message.author.id, scope_id)

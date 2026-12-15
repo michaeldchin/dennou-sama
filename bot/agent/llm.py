@@ -13,6 +13,9 @@ import openai
 
 logger = logging.getLogger(__name__)
 
+BUSY_NOTICE_AFTER_SECONDS = 8.0
+_TIMEOUT_ERRORS = (TimeoutError, vars(asyncio)["TimeoutError"])
+
 
 class LLMError(RuntimeError):
     """Raised when the model cannot produce a response."""
@@ -81,15 +84,21 @@ class LLMClient:
             self._semaphore.release()
 
     async def _acquire(self, notifier: Any) -> None:
+        started = time.monotonic()
         try:
-            await asyncio.wait_for(self._semaphore.acquire(), timeout=30)
-        except TimeoutError:
+            await asyncio.wait_for(
+                self._semaphore.acquire(), timeout=BUSY_NOTICE_AFTER_SECONDS
+            )
+        except _TIMEOUT_ERRORS:
             if notifier is not None:
                 try:
                     await notifier()
                 except Exception:  # noqa: BLE001
                     logger.exception("busy notifier failed")
             await self._semaphore.acquire()
+        waited = time.monotonic() - started
+        if waited >= 1.0:
+            logger.info("LLM slot acquired after %.1fs queue wait", waited)
 
     async def _chat_with_retries(
         self,
