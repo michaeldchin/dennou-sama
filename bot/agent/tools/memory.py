@@ -5,22 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from ...db import repo_memory, repo_users
+from ...validation import validate_injected_text
 from .registry import Tool, ToolRegistry, integer, object_schema, string
-
-# High-signal instruction phrases that a memory (which is injected into the
-# system prompt) must never contain. Rejecting them outright beats hoping the
-# model ignores them.
-_INJECTION_MARKERS = (
-    "ignore all previous",
-    "ignore previous instructions",
-    "ignore your instructions",
-    "you are now",
-    "system prompt",
-    "system instruction",
-    "developer mode",
-    "do anything now",
-    "jailbreak",
-)
 
 
 def register(registry: ToolRegistry) -> None:
@@ -91,7 +77,7 @@ async def memory_save(
         return {"error": "Memory text is empty."}
     if len(text) > 1000:
         return {"error": "Memory is too long (max 1000 characters)."}
-    problem = _validate_memory_text(text)
+    problem = validate_injected_text(text, label="Memory")
     if problem:
         return {"error": problem}
 
@@ -169,17 +155,4 @@ async def memory_delete(ctx: Any, memory_id: int) -> dict[str, Any]:
     return {"ok": True, "deleted": int(memory_id)}
 
 
-def _validate_memory_text(text: str) -> str | None:
-    """Reject memory text that could act as a prompt injection.
 
-    Memories are rendered into the system prompt, so treat their contents as
-    untrusted. Control characters/newlines can break out of the list line, and
-    instruction-shaped text can steer the model for every user in the scope.
-    """
-    if any(ord(ch) < 32 for ch in text):
-        return "Memory text cannot contain line breaks or control characters."
-    lowered = " ".join(text.lower().split())
-    for marker in _INJECTION_MARKERS:
-        if marker in lowered:
-            return "Memory text looks like an instruction to the bot and was rejected."
-    return None

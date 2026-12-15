@@ -14,7 +14,7 @@ from apscheduler.triggers.cron import CronTrigger
 from dateutil.rrule import rrulestr
 
 from .agent.context import ToolContext
-from .db import repo_memory, repo_reminders, repo_settings, repo_users
+from .db import repo_memory, repo_preferences, repo_reminders, repo_settings, repo_users
 from .formatting import format_reply
 from .timeutil import from_iso, get_zone, now_iso, now_utc, parse_iso
 
@@ -301,6 +301,9 @@ class BotScheduler:
             self.db, scope_id, viewer_id=ctx.requester_id, limit=20
         )
         server_persona = await repo_settings.get_scope_persona(self.db, scope_id)
+        response_preference = await repo_preferences.get_preference(
+            self.db, scope_id, ctx.requester_id
+        )
         dynamic = self.bot.prompts.build_dynamic_system(
             ctx,
             scope_label="Scheduled automation for this scope.",
@@ -309,6 +312,7 @@ class BotScheduler:
             memories=memories,
             feature_snippets=self.bot.features.prompt_snippets(),
             server_persona=server_persona,
+            response_preference=response_preference,
         )
         run = await self.bot.runner.run(
             ctx, dynamic_system=dynamic, request_text=prompt, kind="scheduled"

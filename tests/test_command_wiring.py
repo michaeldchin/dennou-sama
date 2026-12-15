@@ -119,6 +119,11 @@ async def test_refresh_links_command_registered(settings, tmp_path):
         assert {command.name for command in persona.commands} == {"set", "show", "clear"}
         assert app.registry.get("admin_set_persona") is not None
         assert app.registry.get("admin_set_silence") is not None
+        assert app.registry.get("response_preference_save") is not None
+        assert app.registry.get("response_preference_clear") is not None
         assert app.registry.get("admin_refresh_links") is not None
+        preference = app.tree.get_command("preference")
+        assert preference is not None
+        assert {command.name for command in preference.commands} == {"set", "show", "clear"}
     finally:
         await app.close()

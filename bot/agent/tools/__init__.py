@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
-from . import admin, calendar, digests, history, images, memory, reminders, time, users
+from . import (
+    admin,
+    calendar,
+    digests,
+    history,
+    images,
+    memory,
+    preferences,
+    reminders,
+    time,
+    users,
+)
 from .registry import Tool, ToolRegistry
 
 
@@ -13,6 +24,7 @@ def register_core_tools(registry: ToolRegistry) -> None:
     calendar.register(registry)
     reminders.register(registry)
     memory.register(registry)
+    preferences.register(registry)
     time.register(registry)
     digests.register(registry)
     admin.register(registry)
