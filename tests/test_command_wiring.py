@@ -46,6 +46,19 @@ async def test_global_interaction_check_is_installed(settings, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_mentions_are_not_parsed_as_prefix_commands(settings, tmp_path):
+    from bot.client import BotApp
+
+    app = BotApp(settings.model_copy(update={"DB_PATH": str(tmp_path / "prefix.db")}))
+    try:
+        # A bot mention followed by natural language must not be treated as a
+        # prefix command (which would raise CommandNotFound).
+        assert await app.get_prefix(SimpleNamespace(content="<@1> who is this?")) == []
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
 async def test_refresh_links_command_registered(settings, tmp_path):
     from bot.client import BotApp
 

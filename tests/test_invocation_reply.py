@@ -7,7 +7,63 @@ from types import SimpleNamespace
 
 import discord
 import pytest
-from bot.invocation import send_reply, should_send_silently
+from bot.invocation import InvocationHandler, send_reply, should_send_silently
+
+
+class _Settings:
+    RESPOND_TO_REPLIES = True
+    respond_channel_id_set: set[int] = set()
+
+
+def _handler() -> InvocationHandler:
+    bot = SimpleNamespace(settings=_Settings(), user=SimpleNamespace(id=99))
+    return InvocationHandler(bot)
+
+
+def _reply_message(*, resolved=None, channel=None) -> SimpleNamespace:
+    return SimpleNamespace(
+        channel=channel or SimpleNamespace(id=1, parent_id=None),
+        mentions=[],
+        reference=SimpleNamespace(message_id=5, resolved=resolved),
+    )
+
+
+@pytest.mark.asyncio
+async def test_should_respond_to_resolved_bot_reply():
+    referenced = SimpleNamespace(author=SimpleNamespace(id=99))
+    message = _reply_message(resolved=referenced)
+
+    assert await _handler()._should_respond(message) is True
+
+
+@pytest.mark.asyncio
+async def test_should_respond_fetches_unresolved_bot_reply():
+    class _Channel:
+        id = 1
+        parent_id = None
+
+        async def fetch_message(self, message_id: int):
+            assert message_id == 5
+            return SimpleNamespace(author=SimpleNamespace(id=99))
+
+    message = _reply_message(channel=_Channel())
+
+    assert await _handler()._should_respond(message) is True
+
+
+@pytest.mark.asyncio
+async def test_should_not_respond_to_deleted_referenced_message():
+    class _Channel:
+        id = 1
+        parent_id = None
+
+        async def fetch_message(self, message_id: int):
+            raise discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "gone")
+
+    # A DeletedReferencedMessage has no `author` attribute.
+    message = _reply_message(resolved=SimpleNamespace(id=5), channel=_Channel())
+
+    assert await _handler()._should_respond(message) is False
 
 
 class _Channel:

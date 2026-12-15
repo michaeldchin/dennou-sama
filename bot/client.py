@@ -33,6 +33,11 @@ from .timeutil import now_iso
 logger = logging.getLogger(__name__)
 
 
+def _no_prefix_commands(_bot: Any, _message: discord.Message) -> list[str]:
+    """Disable legacy prefix commands; mentions trigger chat, not commands."""
+    return []
+
+
 class BotApp(commands.Bot):
     def __init__(self, settings: Any) -> None:
         intents = discord.Intents.default()
@@ -40,7 +45,7 @@ class BotApp(commands.Bot):
         intents.members = True
 
         super().__init__(
-            command_prefix=commands.when_mentioned,
+            command_prefix=_no_prefix_commands,
             intents=intents,
             help_command=None,
             case_insensitive=True,

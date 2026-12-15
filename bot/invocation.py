@@ -86,12 +86,16 @@ class InvocationHandler:
             return True
 
         if self.bot.settings.RESPOND_TO_REPLIES and message.reference is not None:
-            referenced = message.referenced_message
-            if referenced is None:
+            reference = message.reference
+            # discord.py 2.7 removed Message.referenced_message; the resolved
+            # message (or DeletedReferencedMessage) now lives on the reference.
+            referenced = getattr(reference, "resolved", None)
+            if referenced is None or not hasattr(referenced, "author"):
+                message_id = getattr(reference, "message_id", None)
+                if message_id is None:
+                    return False
                 try:
-                    referenced = await message.channel.fetch_message(
-                        message.reference.message_id
-                    )
+                    referenced = await message.channel.fetch_message(message_id)
                 except discord.HTTPException:
                     return False
             if referenced is not None and referenced.author.id == self.bot.user.id:
