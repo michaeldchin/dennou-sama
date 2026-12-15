@@ -204,6 +204,75 @@ async def test_parallel_tool_calls_run_concurrently_and_preserve_order(ctx, sett
     assert [json.loads(m["content"])["key"] for m in tool_messages] == ["a", "b"]
 
 
+LEAKED_SEARCH_CALL = (
+    "<｜｜DSML｜｜ calls>\n"
+    '<｜｜DSML｜｜ invoke name="search_messages">\n'
+    '<｜｜DSML｜｜ parameter name="query" string="true">elden</｜｜DSML｜｜ parameter>\n'
+    "</｜｜DSML｜｜ invoke>\n"
+    "</｜｜DSML｜｜ calls>"
+)
+
+
+@pytest.mark.asyncio
+async def test_leaked_dsml_tool_calls_are_recovered(ctx, settings):
+    llm = FakeLLM(
+        [
+            FakeMessage(content=LEAKED_SEARCH_CALL),
+            FakeMessage(content="Bob said it."),
+        ]
+    )
+    runner = AgentRunner(llm, ctx.db, settings, _registry(), PromptBuilder(settings))
+    result = await runner.run(ctx, dynamic_system="d", request_text="when?")
+
+    assert result.text == "Bob said it."
+    assert result.tool_names == ["search_messages"]
+    assistant = next(m for m in llm.calls[1] if m.get("role") == "assistant")
+    assert assistant["content"] == ""
+    assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == {
+        "query": "elden"
+    }
+
+
+@pytest.mark.asyncio
+async def test_dsml_leak_on_final_pass_recovers_once(ctx, settings):
+    limited = settings.model_copy(update={"LLM_MAX_TOOL_ITERATIONS": 1})
+    llm = FakeLLM(
+        [
+            FakeMessage(
+                tool_calls=[FakeToolCall("call_1", "search_messages", '{"query":"elden"}')]
+            ),
+            FakeMessage(content=LEAKED_SEARCH_CALL),
+            FakeMessage(content="Final answer."),
+        ]
+    )
+    runner = AgentRunner(llm, ctx.db, limited, _registry(), PromptBuilder(limited))
+    result = await runner.run(ctx, dynamic_system="d", request_text="q")
+
+    assert result.text == "Final answer."
+    assert result.tool_calls == 2
+    assert llm.kwargs[1].get("tools") is None
+    assert llm.kwargs[2].get("tools") is None
+
+
+@pytest.mark.asyncio
+async def test_dsml_never_survives_a_stubborn_final_pass(ctx, settings):
+    limited = settings.model_copy(update={"LLM_MAX_TOOL_ITERATIONS": 1})
+    llm = FakeLLM(
+        [
+            FakeMessage(
+                tool_calls=[FakeToolCall("call_1", "search_messages", '{"query":"elden"}')]
+            ),
+            FakeMessage(content=LEAKED_SEARCH_CALL),
+            FakeMessage(content=LEAKED_SEARCH_CALL),
+        ]
+    )
+    runner = AgentRunner(llm, ctx.db, limited, _registry(), PromptBuilder(limited))
+    result = await runner.run(ctx, dynamic_system="d", request_text="q")
+
+    assert "DSML" not in result.text
+    assert result.error is None
+
+
 class SlowFakeLLM(FakeLLM):
     async def chat(self, messages, **kwargs) -> ChatResult:
         await asyncio.sleep(0.02)

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..db import repo_usage
+from .dsml import extract_dsml_tool_calls, strip_dsml_markup
 from .llm import LLMClient, LLMError
 from .prompts import PromptBuilder
 from .tools.registry import ToolRegistry
@@ -73,9 +74,11 @@ class AgentRunner:
         max_iterations = max(1, int(self.settings.LLM_MAX_TOOL_ITERATIONS))
         budget_seconds = float(getattr(self.settings, "LLM_TOOL_BUDGET_SECONDS", 20.0) or 0.0)
         started = time.monotonic()
+        iteration = 0
+        final_retry_used = False
 
-        for iteration in range(max_iterations + 1):
-            final_iteration = iteration == max_iterations
+        while True:
+            final_iteration = iteration >= max_iterations
             if (
                 not final_iteration
                 and iteration > 0
@@ -91,9 +94,27 @@ class AgentRunner:
             tools = None if final_iteration else self.registry.schemas(is_owner=ctx.is_owner)
             self._shrink(messages)
 
+            call_messages = messages
+            if final_iteration:
+                # Without tool schemas some models try to emit tool markup as
+                # plain text; make it explicit that this pass must answer.
+                call_messages = [
+                    *messages,
+                    {
+                        "role": "system",
+                        "content": (
+                            "Tool calls are unavailable now. Answer the user in plain "
+                            "text using only information already gathered. Do not emit "
+                            "tool-call markup or DSML."
+                        ),
+                    },
+                ]
+
             chat_started = time.monotonic()
             try:
-                chat = await self.llm.chat(messages, tools=tools, busy_notifier=busy_notifier)
+                chat = await self.llm.chat(
+                    call_messages, tools=tools, busy_notifier=busy_notifier
+                )
             except LLMError as exc:
                 result.llm_seconds += time.monotonic() - chat_started
                 logger.error("LLM failure: %s", exc)
@@ -101,6 +122,19 @@ class AgentRunner:
                 result.error = str(exc)
                 return result
             result.llm_seconds += time.monotonic() - chat_started
+
+            message = chat.message
+            raw_content = message.content or ""
+            tool_calls = list(getattr(message, "tool_calls", None) or [])
+            if not tool_calls:
+                leaked_calls, remaining = extract_dsml_tool_calls(raw_content)
+                if leaked_calls:
+                    logger.warning(
+                        "Recovered %d DSML tool call(s) leaked into message content",
+                        len(leaked_calls),
+                    )
+                    tool_calls = leaked_calls
+                    raw_content = remaining
 
             result.calls += 1
             result.prompt_tokens += chat.prompt_tokens
@@ -115,15 +149,14 @@ class AgentRunner:
                 completion_tokens=chat.completion_tokens,
                 cost_usd=chat.cost_usd,
                 latency_ms=chat.latency_ms,
-                tool_calls=len(chat.message.tool_calls or []),
+                tool_calls=len(tool_calls),
             )
 
-            message = chat.message
-            tool_calls = getattr(message, "tool_calls", None)
-            if tool_calls and not final_iteration:
+            can_run_tools = not (final_iteration and final_retry_used)
+            if tool_calls and can_run_tools:
                 assistant_message: dict[str, Any] = {
                     "role": "assistant",
-                    "content": message.content or "",
+                    "content": raw_content.strip(),
                     "tool_calls": [tc.model_dump() for tc in tool_calls],
                 }
                 reasoning = getattr(message, "reasoning_content", None)
@@ -147,16 +180,16 @@ class AgentRunner:
                             "content": tool_output,
                         }
                     )
+                if final_iteration:
+                    final_retry_used = True
+                iteration += 1
                 continue
 
-            text = (message.content or "").strip()
+            text = strip_dsml_markup(raw_content).strip()
             if not text:
                 text = "Sorry, I couldn't come up with an answer to that."
             result.text = text
             return result
-
-        result.error = "tool iteration budget exhausted"
-        return result
 
     # ------------------------------------------------------------- internals
     async def _execute_tool(self, ctx: Any, tool_call: Any) -> str:
