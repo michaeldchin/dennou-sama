@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -14,7 +16,9 @@ from .tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
-MAX_TOOL_RESULT_CHARS = 90_000
+# Tool payloads are re-sent on every later model call, so oversized results
+# directly increase latency. Keep them compact and let the model narrow instead.
+MAX_TOOL_RESULT_CHARS = 24_000
 
 
 @dataclass(slots=True)
@@ -27,6 +31,8 @@ class RunResult:
     cached_tokens: int = 0
     cost_usd: float = 0.0
     calls: int = 0
+    llm_seconds: float = 0.0
+    tool_seconds: float = 0.0
     tool_names: list[str] = field(default_factory=list)
 
 
@@ -65,19 +71,36 @@ class AgentRunner:
 
         result = RunResult()
         max_iterations = max(1, int(self.settings.LLM_MAX_TOOL_ITERATIONS))
+        budget_seconds = float(getattr(self.settings, "LLM_TOOL_BUDGET_SECONDS", 20.0) or 0.0)
+        started = time.monotonic()
 
         for iteration in range(max_iterations + 1):
             final_iteration = iteration == max_iterations
+            if (
+                not final_iteration
+                and iteration > 0
+                and budget_seconds > 0
+                and time.monotonic() - started >= budget_seconds
+            ):
+                logger.info(
+                    "Tool budget (%.1fs) reached after %d iteration(s); forcing final answer",
+                    budget_seconds,
+                    iteration,
+                )
+                final_iteration = True
             tools = None if final_iteration else self.registry.schemas(is_owner=ctx.is_owner)
             self._shrink(messages)
 
+            chat_started = time.monotonic()
             try:
                 chat = await self.llm.chat(messages, tools=tools, busy_notifier=busy_notifier)
             except LLMError as exc:
+                result.llm_seconds += time.monotonic() - chat_started
                 logger.error("LLM failure: %s", exc)
                 await self._log_usage(ctx, kind, error=str(exc))
                 result.error = str(exc)
                 return result
+            result.llm_seconds += time.monotonic() - chat_started
 
             result.calls += 1
             result.prompt_tokens += chat.prompt_tokens
@@ -107,10 +130,16 @@ class AgentRunner:
                 if reasoning:
                     assistant_message["reasoning_content"] = reasoning
                 messages.append(assistant_message)
-                for tool_call in tool_calls:
+                # Independent tool calls in one assistant turn can run together;
+                # gather preserves the original order for the model.
+                tools_started = time.monotonic()
+                outputs = await asyncio.gather(
+                    *(self._execute_tool(ctx, tool_call) for tool_call in tool_calls)
+                )
+                result.tool_seconds += time.monotonic() - tools_started
+                for tool_call, tool_output in zip(tool_calls, outputs, strict=True):
                     result.tool_calls += 1
                     result.tool_names.append(tool_call.function.name)
-                    tool_output = await self._execute_tool(ctx, tool_call)
                     messages.append(
                         {
                             "role": "tool",
@@ -157,7 +186,10 @@ class AgentRunner:
 
         payload = _json(value)
         if len(payload) > MAX_TOOL_RESULT_CHARS:
-            payload = payload[:MAX_TOOL_RESULT_CHARS] + " …[truncated by server]"
+            payload = (
+                payload[:MAX_TOOL_RESULT_CHARS]
+                + " …[truncated by server: narrow the query or use get_digests]"
+            )
         return payload
 
     def _estimate_tokens(self, messages: list[dict[str, Any]]) -> float:

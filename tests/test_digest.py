@@ -65,3 +65,33 @@ async def test_digest_skips_empty_day(settings, db):
     bot = SimpleNamespace(db=db, settings=settings, llm=_FakeLLM())
     service = DigestService(bot)
     assert await service.generate_for_day("g:100", 200, date(2026, 3, 3)) is None
+
+
+@pytest.mark.asyncio
+async def test_digest_backfill_yields_to_active_chat(
+    settings, db, seed_message, monkeypatch
+):
+    await seed_message(
+        message_id=1,
+        content="late night chat",
+        created_at="2026-03-04T02:00:00+00:00",
+    )
+    yielded: list[bool] = []
+
+    async def wait_for_interactive_idle() -> None:
+        yielded.append(True)
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("bot.digest.asyncio.sleep", no_sleep)
+    bot = SimpleNamespace(
+        db=db,
+        settings=settings,
+        llm=_FakeLLM(),
+        wait_for_interactive_idle=wait_for_interactive_idle,
+    )
+    service = DigestService(bot)
+    await service.backfill(days=400)
+
+    assert yielded

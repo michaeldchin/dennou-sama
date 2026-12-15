@@ -126,6 +126,7 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `LLM_MAX_CONCURRENCY` | `3` | Global concurrent LLM calls. |
 | `LLM_TIMEOUT_SECONDS` | `90` | Per-call timeout. |
 | `LLM_MAX_TOOL_ITERATIONS` | `6` | Tool-loop budget; final pass forces an answer. |
+| `LLM_TOOL_BUDGET_SECONDS` | `20` | Soft wall-clock budget for tool rounds; once reached the next pass answers without tools. |
 | `LLM_MAX_OUTPUT_TOKENS` | `1200` | Max completion tokens. |
 | `LLM_MAX_INPUT_TOKENS_PER_REQUEST` | `60000` | Approx input cap (chars / 3.5). |
 | `DEFAULT_TIMEZONE` | `America/Chicago` | Server timezone (rate-limit days, digests, tasks). |

@@ -104,17 +104,21 @@ class InvocationHandler:
 
     # ---------------------------------------------------------------- handling
     async def _handle(self, message: discord.Message, *, scope_id: str, is_dm: bool) -> None:
+        self.bot.begin_interactive()
         try:
-            await self._handle_inner(message, scope_id=scope_id, is_dm=is_dm)
-        except Exception:  # noqa: BLE001 - handlers must never crash the client
-            logger.exception("Invocation failed for message %s", message.id)
             try:
-                await message.channel.send(
-                    FRIENDLY_ERROR, allowed_mentions=discord.AllowedMentions.none()
-                )
-            except discord.HTTPException:
-                pass
-            await self.bot.notify_owner(f"Invocation error in {scope_id}: see logs.")
+                await self._handle_inner(message, scope_id=scope_id, is_dm=is_dm)
+            except Exception:  # noqa: BLE001 - handlers must never crash the client
+                logger.exception("Invocation failed for message %s", message.id)
+                try:
+                    await message.channel.send(
+                        FRIENDLY_ERROR, allowed_mentions=discord.AllowedMentions.none()
+                    )
+                except discord.HTTPException:
+                    pass
+                await self.bot.notify_owner(f"Invocation error in {scope_id}: see logs.")
+        finally:
+            self.bot.end_interactive()
 
     async def _handle_inner(
         self, message: discord.Message, *, scope_id: str, is_dm: bool
@@ -224,15 +228,19 @@ class InvocationHandler:
         await send_reply(message, formatted, files)
 
         logger.info(
-            "Answered user=%s scope=%s calls=%d tools=%d tokens=%d/%d cost=$%.6f latency=%.1fs",
+            "Answered user=%s scope=%s calls=%d tools=%d tokens=%d/%d cached=%d "
+            "cost=$%.6f latency=%.1fs (llm=%.1fs tools=%.1fs)",
             message.author.id,
             scope_id,
             run.calls,
             run.tool_calls,
             run.prompt_tokens,
             run.completion_tokens,
+            run.cached_tokens,
             run.cost_usd,
             time.monotonic() - started,
+            run.llm_seconds,
+            run.tool_seconds,
         )
 
     # ----------------------------------------------------------------- context
@@ -269,10 +277,6 @@ class InvocationHandler:
     async def _build_conversation(
         self, ctx: ToolContext, message: discord.Message, *, is_dm: bool
     ) -> list[dict[str, str]]:
-        {
-            int(row["id"]): (row["name"] or str(row["id"]))
-            for row in await repo_users.get_scope_channels(self.bot.db, ctx.scope_id)
-        }
         rows: list[Any] = []
         if is_dm:
             rows = await repo_messages.recent_scope_messages(self.bot.db, ctx.scope_id, 30)
