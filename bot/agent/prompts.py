@@ -68,9 +68,11 @@ internet access).
   images and skips ones already posted recently; do not reuse the previous
   message_id. Call recall_image at most once per reply; pass count for several
   images.
-- Prefer a few precise tool calls over many broad ones. Start narrow, then widen if
-  needed. Respect the limits tools report and refine your query instead of asking
-  for more data.
+- Prefer a few precise tool calls over many broad ones. Batch independent tool
+  calls in the same turn instead of issuing them one at a time. Start narrow, then
+  widen if needed; do not repeat near-identical searches, and aim to finish tool
+  work in 2-3 turns. Respect the limits tools report and refine your query instead
+  of asking for more data.
 - Memories are either shared (everyone in the scope sees them) or personal (private
   to one person; only that person's requests include them). Save somebody's own
   preferences - "reply to me in simple Japanese", "I'm vegetarian", "call me

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -160,6 +161,70 @@ async def test_unknown_tool_and_bad_json(ctx, settings):
     result = await runner.run(ctx, dynamic_system="d", request_text="hi")
     assert result.text == "ok"
     assert result.tool_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_parallel_tool_calls_run_concurrently_and_preserve_order(ctx, settings):
+    registry = ToolRegistry()
+    both_started = asyncio.Event()
+    started_count = 0
+
+    async def wait_for_peer(ctx: Any, key: str) -> dict[str, Any]:
+        nonlocal started_count
+        started_count += 1
+        if started_count == 2:
+            both_started.set()
+        await asyncio.wait_for(both_started.wait(), timeout=0.5)
+        return {"key": key}
+
+    registry.register(
+        Tool(
+            name="wait_for_peer",
+            description="wait",
+            parameters=object_schema({"key": string("k")}, required=["key"]),
+            handler=wait_for_peer,
+        )
+    )
+    llm = FakeLLM(
+        [
+            FakeMessage(
+                tool_calls=[
+                    FakeToolCall("call_1", "wait_for_peer", '{"key":"a"}'),
+                    FakeToolCall("call_2", "wait_for_peer", '{"key":"b"}'),
+                ]
+            ),
+            FakeMessage(content="done"),
+        ]
+    )
+    runner = AgentRunner(llm, ctx.db, settings, registry, PromptBuilder(settings))
+    result = await runner.run(ctx, dynamic_system="d", request_text="parallel")
+
+    assert result.text == "done"
+    tool_messages = [m for m in llm.calls[1] if m.get("role") == "tool"]
+    assert [json.loads(m["content"])["key"] for m in tool_messages] == ["a", "b"]
+
+
+class SlowFakeLLM(FakeLLM):
+    async def chat(self, messages, **kwargs) -> ChatResult:
+        await asyncio.sleep(0.02)
+        return await super().chat(messages, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_tool_budget_forces_answer_without_tools(ctx, settings):
+    fast = settings.model_copy(update={"LLM_TOOL_BUDGET_SECONDS": 0.01})
+    llm = SlowFakeLLM(
+        [
+            FakeMessage(tool_calls=[FakeToolCall("call_1", "search_messages", '{"query":"x"}')]),
+            FakeMessage(content="final"),
+        ]
+    )
+    runner = AgentRunner(llm, ctx.db, fast, _registry(), PromptBuilder(fast))
+    result = await runner.run(ctx, dynamic_system="d", request_text="slow")
+
+    assert result.text == "final"
+    assert llm.kwargs[0].get("tools") is not None
+    assert llm.kwargs[1].get("tools") is None
 
 
 def test_static_prompt_is_stable(settings):

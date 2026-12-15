@@ -39,6 +39,12 @@ class DigestService:
     def backfilling(self) -> bool:
         return self._backfill_task is not None and not self._backfill_task.done()
 
+    async def _yield_to_chat(self) -> None:
+        """Wait until no live chat request is running before spending LLM calls."""
+        waiter = getattr(self.bot, "wait_for_interactive_idle", None)
+        if waiter is not None:
+            await waiter()
+
     async def run_nightly(self) -> None:
         """Generate digests for yesterday for every channel that had messages."""
         yesterday = now_utc().astimezone(self.tz).date() - timedelta(days=1)
@@ -52,6 +58,7 @@ class DigestService:
         )
         logger.info("Generating nightly digests for %d channel-day pairs", len(rows))
         for row in rows:
+            await self._yield_to_chat()
             try:
                 await self.generate_for_day(
                     row["scope_id"], int(row["channel_id"]), yesterday
@@ -90,6 +97,7 @@ class DigestService:
                     day = date.fromisoformat(day_string)
                     if await repo_settings.has_digest(self.db, scope_id, channel_id, day_string):
                         continue
+                    await self._yield_to_chat()
                     try:
                         summary = await self.generate_for_day(scope_id, channel_id, day)
                     except Exception:  # noqa: BLE001

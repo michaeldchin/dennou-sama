@@ -59,6 +59,25 @@ async def test_mentions_are_not_parsed_as_prefix_commands(settings, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_interactive_gate_tracks_active_chats(settings, tmp_path):
+    from bot.client import BotApp
+
+    app = BotApp(settings.model_copy(update={"DB_PATH": str(tmp_path / "gate.db")}))
+    try:
+        assert app._interactive_idle.is_set()
+        app.begin_interactive()
+        assert not app._interactive_idle.is_set()
+        waiter = asyncio.create_task(app.wait_for_interactive_idle())
+        await asyncio.sleep(0)
+        assert not waiter.done()
+        app.end_interactive()
+        await waiter
+        assert app._interactive_idle.is_set()
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
 async def test_refresh_links_command_registered(settings, tmp_path):
     from bot.client import BotApp
 

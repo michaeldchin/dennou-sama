@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     LLM_MAX_CONCURRENCY: int = 3
     LLM_TIMEOUT_SECONDS: int = 90
     LLM_MAX_TOOL_ITERATIONS: int = 6
+    # Stop starting new tool rounds after this long and answer with what we have.
+    LLM_TOOL_BUDGET_SECONDS: float = 20.0
     LLM_MAX_OUTPUT_TOKENS: int = 1200
     LLM_MAX_INPUT_TOKENS_PER_REQUEST: int = 60_000
 

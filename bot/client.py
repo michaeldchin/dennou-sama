@@ -75,6 +75,23 @@ class BotApp(commands.Bot):
         self._commands_synced = False
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._last_owner_alert: float | None = None
+        self._interactive_requests = 0
+        self._interactive_idle = asyncio.Event()
+        self._interactive_idle.set()
+
+    # ------------------------------------------------------- interactive load
+    def begin_interactive(self) -> None:
+        """Mark a live user request so background jobs can yield to it."""
+        self._interactive_requests += 1
+        self._interactive_idle.clear()
+
+    def end_interactive(self) -> None:
+        self._interactive_requests = max(0, self._interactive_requests - 1)
+        if self._interactive_requests == 0:
+            self._interactive_idle.set()
+
+    async def wait_for_interactive_idle(self) -> None:
+        await self._interactive_idle.wait()
 
     # ------------------------------------------------------------- lifecycle
     async def setup_hook(self) -> None:
