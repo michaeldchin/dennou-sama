@@ -20,6 +20,32 @@ async def test_fts_matches_phrase_and_prefix(ctx, seed_message, seeded_channel):
 
 
 @pytest.mark.asyncio
+async def test_fts_search_forces_fts_driven_join_plan(ctx, seed_message, monkeypatch):
+    await seed_message(message_id=10, content="best anime")
+    seen_sql: list[str] = []
+    original_fetchall = ctx.db.fetchall
+    original_scalar = ctx.db.scalar
+
+    async def spy_fetchall(sql, params=()):
+        seen_sql.append(sql)
+        return await original_fetchall(sql, params)
+
+    async def spy_scalar(sql, params=()):
+        seen_sql.append(sql)
+        return await original_scalar(sql, params)
+
+    monkeypatch.setattr(ctx.db, "fetchall", spy_fetchall)
+    monkeypatch.setattr(ctx.db, "scalar", spy_scalar)
+
+    result = await history.search_messages(ctx, query="best")
+
+    assert result["total"] == 1
+    fts_sql = [sql for sql in seen_sql if "messages_fts" in sql]
+    assert fts_sql
+    assert all("messages_fts CROSS JOIN messages m" in sql for sql in fts_sql)
+
+
+@pytest.mark.asyncio
 async def test_search_filters_author_and_deleted(ctx, seed_message, seeded_channel):
     await seed_message(message_id=20, content="alpha bravo", author_id=2, author_display="Bob")
     await seed_message(message_id=21, content="alpha charlie", author_id=3, author_display="Amy")

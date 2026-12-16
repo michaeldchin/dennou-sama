@@ -411,7 +411,10 @@ async def search_messages(
     fts = fts_match_expression(query or "")
     source: str
     if fts:
-        source = "messages_fts JOIN messages m ON m.id = messages_fts.rowid"
+        # CROSS JOIN forces SQLite to drive from the FTS match and look up
+        # messages by rowid. Without it, the planner can scan every message in
+        # the scope and probe FTS for each one, which is catastrophically slow.
+        source = "messages_fts CROSS JOIN messages m ON m.id = messages_fts.rowid"
         conditions.insert(0, "messages_fts MATCH ?")
         params.insert(0, fts)
     else:
@@ -668,7 +671,8 @@ async def fetch_for_stats(
     source = "messages m"
     fts = fts_match_expression(query or "")
     if fts:
-        source = "messages_fts JOIN messages m ON m.id = messages_fts.rowid"
+        # Force the FTS-driven join order (see search_messages).
+        source = "messages_fts CROSS JOIN messages m ON m.id = messages_fts.rowid"
         conditions.insert(0, "messages_fts MATCH ?")
         params.insert(0, fts)
     elif query:
