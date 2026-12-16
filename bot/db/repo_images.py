@@ -79,22 +79,12 @@ async def remove_tag(
     scope_id: str,
     attachment_id: int,
     tag: str,
-    created_by: int | None,
-    allow_any: bool = False,
 ) -> bool:
-    """Remove one tag; only its author (or the owner) may delete it."""
-    if allow_any:
-        cursor = await ex.execute(
-            "DELETE FROM image_tags WHERE scope_id = ? AND attachment_id = ? AND tag = ?",
-            (scope_id, int(attachment_id), tag),
-        )
-    else:
-        cursor = await ex.execute(
-            """DELETE FROM image_tags
-               WHERE scope_id = ? AND attachment_id = ? AND tag = ?
-                 AND created_by = ?""",
-            (scope_id, int(attachment_id), tag, created_by),
-        )
+    """Remove one tag; any member of the scope may modify tags."""
+    cursor = await ex.execute(
+        "DELETE FROM image_tags WHERE scope_id = ? AND attachment_id = ? AND tag = ?",
+        (scope_id, int(attachment_id), tag),
+    )
     return bool(getattr(cursor, "rowcount", 0))
 
 

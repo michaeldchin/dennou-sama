@@ -106,7 +106,7 @@ async def test_image_tag_defaults_to_latest_image_in_channel(ctx, seed_message):
 
 
 @pytest.mark.asyncio
-async def test_untag_requires_tagger_or_owner(ctx, seed_message):
+async def test_anyone_can_untag(ctx, seed_message):
     await _seed_image(
         seed_message, message_id=1, att_id=101, filename="dog.png",
         url="https://cdn.discordapp.com/a/dog.png",
@@ -114,13 +114,13 @@ async def test_untag_requires_tagger_or_owner(ctx, seed_message):
     await images_tool.image_tag(ctx, tags="dog")
 
     stranger = replace(ctx, requester_id=3)
-    denied = await images_tool.image_untag(stranger, tags="dog")
-    assert "error" in denied
-
-    removed = await images_tool.image_untag(ctx, tags="dog")
+    removed = await images_tool.image_untag(stranger, tags="dog")
     assert removed["ok"] is True
     assert removed["removed"] == ["dog"]
     assert removed["tags"] == []
+
+    missing = await images_tool.image_untag(ctx, tags="dog")
+    assert "error" in missing
 
 
 @pytest.mark.asyncio

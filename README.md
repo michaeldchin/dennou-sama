@@ -174,7 +174,7 @@ Everyone:
 - `/image find <query> [count]` — fetch saved images by tags/keywords
 - `/image top [count]` — the images referenced most often here
 - `/image tag <tags> [message_id]` — tag an image (default: latest in channel)
-- `/image untag <tags> [message_id]` — remove your own tags
+- `/image untag <tags> [message_id]` — remove tags (anyone may edit tags)
 - `/image tags [message_id]` — show the tags saved on an image
 - Bare tag command: mention the bot with just a saved tag/phrase (e.g. `@Dennou-sama dog` or `happy dog`) to get one image matching all terms, weighted-random toward higher-popularity images
 
@@ -374,7 +374,7 @@ tagged with keywords. Tags live in `image_tags` (scope-local) and are the only
 semantic index the bot has:
 
 - `/image tag tags:"dog, funny"` tags the latest image in the channel (or pass
-  `message_id`); `/image untag` removes your own tags (the owner can remove any).
+  `message_id`); `/image untag` removes tags (anyone in the scope may add or remove tags).
 - In chat: "tag this as a reaction image" → the model calls `image_tag`.
 - `/image tags` shows what is saved; `/image find dog meme` fetches matching
   images (tags are tried before free text, then the message text/filename).

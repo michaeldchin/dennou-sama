@@ -286,7 +286,7 @@ def setup(bot: Any) -> None:
             _tag_summary(result, verb="Tagged"), ephemeral=True
         )
 
-    @image_group.command(name="untag", description="Remove tags you added to an image.")
+    @image_group.command(name="untag", description="Remove tags from an image.")
     @app_commands.describe(
         tags="Keywords to remove, comma or space separated.",
         message_id="Message with the image (default: the latest image in this channel).",

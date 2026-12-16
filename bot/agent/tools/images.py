@@ -97,8 +97,7 @@ def register(registry: ToolRegistry) -> None:
         Tool(
             name="image_untag",
             description=(
-                "Remove tags from an image. Only the person who added a tag (or the owner) "
-                "may remove it."
+                "Remove tags from an image (anyone in this scope may modify tags)."
             ),
             parameters=object_schema(
                 {
@@ -657,7 +656,7 @@ async def image_untag(
     message_id: int | None = None,
     attachment_id: int | None = None,
 ) -> dict[str, Any]:
-    """Remove tags from an image. Only the tagger or the owner may remove one."""
+    """Remove tags from an image (anyone in this scope may modify tags)."""
     terms = repo_images.normalise_tags(tags)
     if not terms:
         return {"error": "Give at least one tag to remove."}
@@ -676,14 +675,10 @@ async def image_untag(
                 scope_id=ctx.scope_id,
                 attachment_id=int(row["id"]),
                 tag=tag,
-                created_by=ctx.requester_id,
-                allow_any=ctx.is_owner,
             ):
                 removed.append(tag)
     if not removed:
-        return {
-            "error": "No matching tag you may remove (only the tagger or the owner can)."
-        }
+        return {"error": "No matching tag on this image."}
     current = await repo_images.tags_for_attachment(ctx.db, ctx.scope_id, int(row["id"]))
     return {
         "ok": True,

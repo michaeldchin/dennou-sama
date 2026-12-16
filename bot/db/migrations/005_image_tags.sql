@@ -2,8 +2,7 @@
 --
 -- The bot has no vision, so tags are the only way to make an image findable by
 -- meaning rather than by filename. Tags are scope-local and collaborative:
--- any member of the scope may add one; only its author (or the owner) may
--- remove it.
+-- any member of the scope may add or remove them.
 
 CREATE TABLE IF NOT EXISTS image_tags (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
