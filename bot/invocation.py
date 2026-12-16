@@ -13,6 +13,7 @@ from typing import Any
 import discord
 
 from .agent.context import ToolContext
+from .agent.tools import images as image_tools
 from .db import repo_memory, repo_messages, repo_preferences, repo_settings, repo_users
 from .formatting import format_reply
 from .timeutil import dm_scope, get_zone, guild_scope
@@ -190,6 +191,22 @@ class InvocationHandler:
         )
 
         request_text = self._request_text(message)
+        tag_result = None
+        if not getattr(message, "attachments", None):
+            tag_result = await image_tools.recall_bare_tag(ctx, request_text)
+        if tag_result is not None and tag_result.get("ok"):
+            files = _build_discord_files(ctx)
+            if files:
+                await send_reply(message, "", files)
+                logger.info(
+                    "Answered bare image tag user=%s scope=%s tag=%r images=%d",
+                    message.author.id,
+                    scope_id,
+                    request_text,
+                    len(files),
+                )
+                return
+
         dynamic_system = await self._build_dynamic_system(ctx, message, is_dm=is_dm)
         conversation = await self._build_conversation(ctx, message, is_dm=is_dm)
 
@@ -218,12 +235,7 @@ class InvocationHandler:
             )
             return
 
-        files: list[discord.File] = []
-        for filename, data in getattr(ctx, "pending_files", []):
-            try:
-                files.append(discord.File(io.BytesIO(data), filename=filename))
-            except Exception:  # noqa: BLE001 - a bad staged file must not block the reply
-                logger.exception("Could not stage attachment %s", filename)
+        files = _build_discord_files(ctx)
 
         if should_send_silently(settings, files):
             # Image requests are funnier with no commentary: send the files alone.
@@ -418,6 +430,16 @@ class InvocationHandler:
         if len(text) > MAX_REQUEST_CHARS:
             text = text[:MAX_REQUEST_CHARS] + " …[truncated]"
         return text
+
+
+def _build_discord_files(ctx: Any) -> list[discord.File]:
+    files: list[discord.File] = []
+    for filename, data in getattr(ctx, "pending_files", []):
+        try:
+            files.append(discord.File(io.BytesIO(data), filename=filename))
+        except Exception:  # noqa: BLE001 - a bad staged file must not block the reply
+            logger.exception("Could not stage attachment %s", filename)
+    return files
 
 
 def should_send_silently(settings: Any, files: list[discord.File]) -> bool:

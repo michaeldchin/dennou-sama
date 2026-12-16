@@ -176,6 +176,7 @@ Everyone:
 - `/image tag <tags> [message_id]` — tag an image (default: latest in channel)
 - `/image untag <tags> [message_id]` — remove your own tags
 - `/image tags [message_id]` — show the tags saved on an image
+- Bare tag command: mention the bot with just a saved tag/phrase (e.g. `@Dennou-sama dog` or `happy dog`) to get one image matching all terms, weighted-random toward higher-popularity images
 
 Owner only (ephemeral):
 

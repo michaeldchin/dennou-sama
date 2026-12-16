@@ -51,7 +51,7 @@ HELP_TEXT = """**What I can do**
 • Remember things: "remember that Sam is allergic to shrimp".
 • Calendar: "add game night every Friday at 8pm", "what's on the calendar this week?".
 • Reminders: "remind me in 2 hours to take the pizza out", "remind @bob tomorrow at 9 about the game".
-• Images: "send the classic dog meme", "tag this image as funny".
+• Images: "send the classic dog meme", "tag this image as funny". A bare saved tag (e.g. "dog") posts a tagged image.
 • General help: writing, code, math, brainstorming.
 
 **Tips**

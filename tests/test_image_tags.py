@@ -234,6 +234,162 @@ async def test_second_recall_in_one_reply_does_not_add_another_image(
 
 
 @pytest.mark.asyncio
+async def test_search_tagged_require_all_and_popularity_metrics(ctx, seed_message):
+    await _seed_image(
+        seed_message, message_id=1, att_id=101, filename="both.png",
+        url="https://cdn.discordapp.com/a/both.png",
+    )
+    await _seed_image(
+        seed_message, message_id=2, att_id=102, filename="one.png",
+        url="https://cdn.discordapp.com/a/one.png",
+    )
+    await images_tool.image_tag(ctx, tags="happy, dog", message_id=1)
+    await images_tool.image_tag(ctx, tags="happy", message_id=2)
+
+    any_rows = await repo_images.search_tagged(ctx.db, "g:100", ["happy", "dog"])
+    assert {int(row["id"]) for row in any_rows} == {101, 102}
+
+    all_rows = await repo_images.search_tagged(
+        ctx.db, "g:100", ["happy", "dog"], require_all=True
+    )
+    assert [int(row["id"]) for row in all_rows] == [101]  # more tag matches first
+    row = all_rows[0]
+    assert row["tag_matches"] == 2
+    assert row["tag_count"] == 2
+    assert row["reposts"] == 1
+    assert row["recalls"] == 0
+
+
+@pytest.mark.asyncio
+async def test_weighted_tag_recall_uses_popularity_weights(
+    ctx, seed_message, monkeypatch
+):
+    async def fake_fetch(url, **kwargs):
+        return b"\x89PNG\r\n", "image/png"
+
+    monkeypatch.setattr(images_tool, "fetch_image_bytes", fake_fetch)
+    await _seed_image(
+        seed_message, message_id=1, att_id=101, filename="low.png",
+        url="https://cdn.discordapp.com/a/low.png",
+    )
+    await _seed_image(
+        seed_message, message_id=2, att_id=102, filename="high.png",
+        url="https://cdn.discordapp.com/a/high.png",
+    )
+    await images_tool.image_tag(ctx, tags="dog", message_id=1)
+    await images_tool.image_tag(ctx, tags="dog", message_id=2)
+    async with ctx.db.atomic() as tx:
+        await repo_images.record_recalls(tx, "g:100", [102, 102])
+
+    captured: dict[str, Any] = {}
+
+    def fake_choices(population, weights, k):
+        captured["weights"] = {
+            int(row["id"]): weight
+            for row, weight in zip(population, weights, strict=True)
+        }
+        return [population[0]]
+
+    monkeypatch.setattr(images_tool.random, "choices", fake_choices)
+    ctx.bot = _fake_bot()
+
+    result = await images_tool.recall_image(ctx, tags=["dog"], sort="weighted")
+
+    assert result["ok"] is True
+    assert captured["weights"][102] > captured["weights"][101]
+
+
+@pytest.mark.asyncio
+async def test_bare_tag_command_stages_one_image_and_requires_all_terms(
+    ctx, seed_message, monkeypatch
+):
+    async def fake_fetch(url, **kwargs):
+        return b"\x89PNG\r\n", "image/png"
+
+    monkeypatch.setattr(images_tool, "fetch_image_bytes", fake_fetch)
+    await _seed_image(
+        seed_message, message_id=1, att_id=101, filename="happy-dog.png",
+        url="https://cdn.discordapp.com/a/happy-dog.png",
+    )
+    await _seed_image(
+        seed_message, message_id=2, att_id=102, filename="happy.png",
+        url="https://cdn.discordapp.com/a/happy.png",
+    )
+    await images_tool.image_tag(ctx, tags="happy, dog", message_id=1)
+    await images_tool.image_tag(ctx, tags="happy", message_id=2)
+    ctx.bot = _fake_bot()
+
+    assert images_tool.bare_tag_terms("please send me the dog image now") is None
+    assert await images_tool.recall_bare_tag(ctx, "no-such-tag") is None
+
+    result = await images_tool.recall_bare_tag(ctx, "happy dog")
+    assert result is not None
+    assert result["ok"] is True
+    assert len(result["attached"]) == 1
+    assert result["attached"][0]["attachment_id"] == 101
+
+
+@pytest.mark.asyncio
+async def test_invocation_answers_bare_tag_with_image_reply(
+    ctx, settings, seed_message, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from bot.invocation import InvocationHandler
+
+    async def fake_fetch(url, **kwargs):
+        return b"\x89PNG\r\n", "image/png"
+
+    monkeypatch.setattr(images_tool, "fetch_image_bytes", fake_fetch)
+    await _seed_image(
+        seed_message, message_id=1, att_id=101, filename="dog.png",
+        url="https://cdn.discordapp.com/a/dog.png",
+    )
+    await images_tool.image_tag(ctx, tags="dog", message_id=1)
+
+    class _Gate:
+        async def check_guild_request(self, *, user_id):
+            return SimpleNamespace(allowed=True, reason="ok", message="")
+
+    class _Message:
+        id = 999
+        content = "<@99> dog"
+        mentions: list[Any] = []
+        attachments: list[Any] = []
+        reference = None
+
+        def __init__(self) -> None:
+            self.guild = SimpleNamespace(id=100, name="Test Server")
+            self.channel = SimpleNamespace(id=200)
+            self.author = SimpleNamespace(
+                id=2, name="bob", global_name="Bob", bot=False
+            )
+            self.replies: list[tuple[Any, dict[str, Any]]] = []
+
+        async def reply(self, content=None, **kwargs) -> None:
+            self.replies.append((content, kwargs))
+
+    bot = SimpleNamespace(
+        settings=settings,
+        db=ctx.db,
+        user=SimpleNamespace(id=99),
+        gate=_Gate(),
+        link_refresher=_Resolver(),
+        get_channel=lambda _cid: SimpleNamespace(id=200),
+        fetch_channel=None,
+    )
+    handler = InvocationHandler(bot)
+    message = _Message()
+
+    await handler._handle_inner(message, scope_id="g:100", is_dm=False)
+
+    assert len(message.replies) == 1
+    content, kwargs = message.replies[0]
+    assert content is None
+    assert len(kwargs["files"]) == 1
+
+
+@pytest.mark.asyncio
 async def test_count_still_allows_multiple_images_in_one_call(
     ctx, seed_message, monkeypatch
 ):

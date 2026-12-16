@@ -12,7 +12,8 @@ from .common import clamp_limit, to_utc_iso
 from .registry import Tool, ToolRegistry, integer, object_schema, string, string_array
 
 MAX_IMAGES_PER_REPLY = 3
-SORT_MODES = {"relevance", "newest", "oldest", "random", "popular"}
+MAX_BARE_TAG_WORDS = 5
+SORT_MODES = {"relevance", "newest", "oldest", "random", "popular", "weighted"}
 
 
 def register(registry: ToolRegistry) -> None:
@@ -48,10 +49,18 @@ def register(registry: ToolRegistry) -> None:
                     "count": integer("How many images to attach (1-3, default 1).", 1, 3),
                     "sort": string(
                         "Ordering: relevance (default with a query), newest, oldest, "
-                        "popular (the images people reference most often), or random "
+                        "popular (the images people reference most often), random "
                         "(default without a query; samples distinct images, avoids "
-                        "recent rolls, and ignores message_id).",
-                        enum=["relevance", "newest", "oldest", "popular", "random"],
+                        "recent rolls, and ignores message_id), or weighted (random "
+                        "pick weighted toward higher-popularity images; best with tags).",
+                        enum=[
+                            "relevance",
+                            "newest",
+                            "oldest",
+                            "popular",
+                            "random",
+                            "weighted",
+                        ],
                     ),
                 }
             ),
@@ -105,6 +114,39 @@ def register(registry: ToolRegistry) -> None:
             handler=image_untag,
         )
     )
+
+
+async def recall_bare_tag(ctx: Any, text: str) -> dict[str, Any] | None:
+    """If ``text`` is a bare tag/phrase matching saved tags, stage one image.
+
+    Returns ``None`` when the text does not look like a tag command or matches no
+    saved tag, so the caller can fall back to normal chat.
+    """
+    terms = bare_tag_terms(text)
+    if terms is None:
+        return None
+    matches = await repo_images.search_tagged(
+        ctx.db, ctx.scope_id, terms, limit=1, require_all=True
+    )
+    if not matches:
+        return None
+    return await recall_images(ctx, tags=terms, sort="weighted", count=1)
+
+
+def bare_tag_terms(text: str) -> list[str] | None:
+    """Return normalized terms if ``text`` looks like a bare tag command."""
+    cleaned = (text or "").strip()
+    if not cleaned or len(cleaned) > 80:
+        return None
+    words = cleaned.split()
+    if not (1 <= len(words) <= MAX_BARE_TAG_WORDS):
+        return None
+    if any(ch in cleaned for ch in "\n\r<>@`()[]{}:;"):
+        return None
+    terms = repo_images.normalise_tags(cleaned)
+    if not terms or len(terms) > MAX_BARE_TAG_WORDS:
+        return None
+    return terms
 
 
 async def recall_image(
@@ -360,6 +402,23 @@ async def _find_candidates(
             popular, author_ids, channel_ids, after, before, excluded
         )[:want]
 
+    if sort == "weighted":
+        terms = list(
+            dict.fromkeys(
+                repo_images.normalise_tags(tags or [])
+                + repo_images.normalise_tags(query or "")
+            )
+        )
+        if not terms:
+            return []
+        rows = await repo_images.search_tagged(
+            ctx.db, ctx.scope_id, terms, limit=50, require_all=True
+        )
+        rows = _filter_rows(
+            rows, author_ids, channel_ids, after, before, excluded
+        )
+        return _weighted_sample(rows, count)
+
     tagged = await _tag_candidates(
         ctx,
         tags=tags,
@@ -500,6 +559,18 @@ def _filter_rows(
             continue
         keep.append(row)
     return keep
+
+
+def _weighted_sample(rows: list[Any], count: int) -> list[Any]:
+    """Sample distinct rows, weighted by image popularity score."""
+    pool = list(rows)
+    picked: list[Any] = []
+    while pool and len(picked) < count:
+        weights = [max(1, repo_images.popularity_score(row)) for row in pool]
+        chosen = random.choices(pool, weights=weights, k=1)[0]
+        picked.append(chosen)
+        pool.remove(chosen)
+    return picked
 
 
 def _merge(primary: list[Any], secondary: list[Any]) -> list[Any]:

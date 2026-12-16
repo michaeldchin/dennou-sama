@@ -212,29 +212,82 @@ async def popular_images(
 
 # --------------------------------------------------------------- tag searching
 async def search_tagged(
-    db: Executor, scope_id: str, terms: list[str], *, limit: int = 25
+    db: Executor,
+    scope_id: str,
+    terms: list[str],
+    *,
+    limit: int = 25,
+    require_all: bool = False,
 ) -> list[Any]:
-    """Image attachments whose tags match any of ``terms`` (best matches first)."""
+    """Image attachments whose tags match ``terms`` (best matches first).
+
+    With ``require_all`` every term must match at least one tag on the image;
+    otherwise any term matches. Rows include popularity metrics (``reposts``,
+    ``tag_count``, ``recalls``) for weighted sampling.
+    """
     terms = [t for t in terms if t][:6]
     if not terms:
         return []
-    limit = max(1, min(int(limit or 25), 50))
-    match = " OR ".join("t.tag LIKE ? ESCAPE '\\'" for _ in terms)
-    tag_params = [f"%{_escape_like(term)}%" for term in terms]
+    limit = max(1, min(int(limit or 25), 100))
+    like_params = [f"%{_escape_like(term)}%" for term in terms]
+    match_any = " OR ".join("t.tag LIKE ? ESCAPE '\\'" for _ in terms)
+    term_hits = ",\n                   ".join(
+        f"SUM(CASE WHEN t.tag LIKE ? ESCAPE '\\' THEN 1 ELSE 0 END) AS term_{i}_hits"
+        for i in range(len(terms))
+    )
+    require_clause = ""
+    if require_all:
+        require_clause = " AND " + " AND ".join(
+            f"ts.term_{i}_hits > 0" for i in range(len(terms))
+        )
+    params: list[Any] = [
+        *like_params,
+        scope_id,
+        *like_params,
+        scope_id,
+        scope_id,
+        scope_id,
+        scope_id,
+        limit,
+    ]
     return await db.fetchall(
-        f"""SELECT a.*, m.created_at, m.channel_id, m.author_id, m.author_display,
+        f"""WITH tag_stats AS (
+                SELECT t.attachment_id,
+                       COUNT(DISTINCT t.tag) AS tag_matches,
+                       {term_hits}
+                FROM image_tags t
+                WHERE t.scope_id = ? AND ({match_any})
+                GROUP BY t.attachment_id
+            ),
+            url_counts AS (
+                SELECT a2.url, COUNT(*) AS reposts
+                FROM attachments a2
+                JOIN messages m2 ON m2.id = a2.message_id
+                WHERE a2.scope_id = ? AND m2.scope_id = ?
+                  AND m2.deleted = 0 AND m2.is_bot_self = 0
+                  AND a2.url IS NOT NULL AND a2.url != ''
+                GROUP BY a2.url
+            )
+            SELECT a.*, m.created_at, m.channel_id, m.author_id, m.author_display,
                    al.fresh_url, al.refreshed_at,
-                   COUNT(DISTINCT t.tag) AS tag_matches
-            FROM image_tags t
-            JOIN attachments a ON a.id = t.attachment_id
+                   ts.tag_matches,
+                   COALESCE(uc.reposts, 1) AS reposts,
+                   (SELECT COUNT(*) FROM image_tags t2
+                     WHERE t2.scope_id = a.scope_id AND t2.attachment_id = a.id
+                   ) AS tag_count,
+                   COALESCE(ir.recalls, 0) AS recalls
+            FROM tag_stats ts
+            JOIN attachments a ON a.id = ts.attachment_id
             JOIN messages m ON m.id = a.message_id
             LEFT JOIN attachment_links al ON al.attachment_id = a.id
-            WHERE t.scope_id = ? AND a.scope_id = ? AND m.scope_id = ?
-              AND m.deleted = 0 AND m.is_bot_self = 0 AND ({match})
-            GROUP BY a.id
-            ORDER BY tag_matches DESC, m.created_at DESC
+            LEFT JOIN image_recalls ir
+              ON ir.scope_id = a.scope_id AND ir.attachment_id = a.id
+            LEFT JOIN url_counts uc ON uc.url = a.url
+            WHERE a.scope_id = ? AND m.scope_id = ?
+              AND m.deleted = 0 AND m.is_bot_self = 0{require_clause}
+            ORDER BY ts.tag_matches DESC, m.created_at DESC
             LIMIT ?""",
-        (scope_id, scope_id, scope_id, *tag_params, limit),
+        tuple(params),
     )
 
 
