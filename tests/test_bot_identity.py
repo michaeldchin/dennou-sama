@@ -17,6 +17,14 @@ def test_static_prompt_and_persona_use_dennou_identity(settings):
     assert "Neuro-sama" in text
 
 
+def test_persona_is_opinionated_on_subjective_questions(settings):
+    text = PromptBuilder(settings).static_system
+
+    assert "opinionated" in text
+    assert "favorite" in text
+    assert "half the time" in text
+
+
 def test_help_text_mentions_dennou_not_historian():
     assert "@Dennou-sama" in HELP_TEXT
     assert "Historian" not in HELP_TEXT
