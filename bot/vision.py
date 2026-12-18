@@ -23,7 +23,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from .config import GEMINI_THINKING_LEVELS
+from .config import normalize_thinking_level
 from .db import repo_images, repo_messages, repo_settings, repo_usage
 from .link_refresh import cached_fresh_url, fetch_image_bytes
 
@@ -71,12 +71,6 @@ _THINKING_BUDGETS = {
     "medium": 4096,
     "high": 16384,
 }
-
-
-def normalize_thinking_level(value: str | None) -> str:
-    """Return a valid thinking level, falling back to ``default`` (omit)."""
-    level = str(value or "").strip().lower()
-    return level if level in GEMINI_THINKING_LEVELS else "default"
 
 
 def thinking_config_for(model: str, level: str) -> dict[str, Any] | None:

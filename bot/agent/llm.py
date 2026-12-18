@@ -1,4 +1,8 @@
-"""DeepSeek client (OpenAI-compatible): retries, concurrency, usage and balance."""
+"""LLM client: DeepSeek or Gemini via the OpenAI-compatible SDK.
+
+Supports retries, concurrency, provider swapping (``/admin model``), usage
+accounting and the DeepSeek balance endpoint.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +14,9 @@ from typing import Any
 
 import httpx
 import openai
+
+from ..config import normalize_provider, normalize_thinking_level
+from ..db import repo_settings
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +37,7 @@ class ChatResult:
     completion_tokens: int
     latency_ms: int
     cost_usd: float
+    provider: str = "deepseek"
 
 
 @dataclass(slots=True)
@@ -41,28 +49,129 @@ class BalanceInfo:
 
 
 class LLMClient:
-    """Thin async wrapper around ``openai.AsyncOpenAI`` configured for DeepSeek."""
+    """Thin async wrapper around ``openai.AsyncOpenAI`` for DeepSeek or Gemini."""
 
-    def __init__(self, settings: Any) -> None:
+    def __init__(self, settings: Any, db: Any = None) -> None:
         self.settings = settings
-        self._client: openai.AsyncOpenAI | None = None
+        self.db = db
+        self._clients: dict[str, openai.AsyncOpenAI] = {}
         self._semaphore = asyncio.Semaphore(max(1, int(settings.LLM_MAX_CONCURRENCY)))
+        self.last_provider = normalize_provider(
+            getattr(settings, "LLM_PROVIDER", "deepseek")
+        )
+        self.last_model = self.model_for(self.last_provider)
+
+    def model_for(self, provider: str) -> str:
+        """Return the configured model id for a chat provider."""
+        if normalize_provider(provider) == "gemini":
+            return str(
+                getattr(self.settings, "GEMINI_CHAT_MODEL", "")
+                or getattr(self.settings, "GEMINI_MODEL", "")
+                or "gemini-3.5-flash-lite"
+            )
+        return str(self.settings.DEEPSEEK_MODEL)
 
     @property
     def client(self) -> openai.AsyncOpenAI:
-        if self._client is None:
-            self._client = openai.AsyncOpenAI(
+        """DeepSeek client (kept for callers that expect the legacy property)."""
+        return self._client_for("deepseek")
+
+    def _client_for(self, provider: str) -> openai.AsyncOpenAI:
+        provider = normalize_provider(provider)
+        client = self._clients.get(provider)
+        if client is not None:
+            return client
+        if provider == "gemini":
+            api_key = str(getattr(self.settings, "GEMINI_API_KEY", "") or "").strip()
+            if not api_key:
+                raise LLMError(
+                    "GEMINI_API_KEY is not set; cannot use the Gemini chat provider."
+                )
+            base_url = getattr(self.settings, "gemini_openai_base_url", None) or (
+                str(self.settings.GEMINI_BASE_URL).rstrip("/") + "/v1beta/openai/"
+            )
+            client = openai.AsyncOpenAI(
+                api_key=api_key,
+                base_url=base_url,
+                max_retries=0,
+                timeout=float(self.settings.LLM_TIMEOUT_SECONDS),
+            )
+        else:
+            client = openai.AsyncOpenAI(
                 api_key=self.settings.DEEPSEEK_API_KEY,
                 base_url=self.settings.DEEPSEEK_BASE_URL,
                 max_retries=0,
                 timeout=float(self.settings.LLM_TIMEOUT_SECONDS),
             )
-        return self._client
+        self._clients[provider] = client
+        return client
 
     async def close(self) -> None:
-        if self._client is not None:
-            await self._client.close()
-            self._client = None
+        for client in self._clients.values():
+            try:
+                await client.close()
+            except Exception:  # noqa: BLE001 - best-effort shutdown
+                logger.debug("Error closing LLM client", exc_info=True)
+        self._clients.clear()
+
+    # -------------------------------------------------------------- provider
+    async def _stored_provider(self) -> str | None:
+        if self.db is None:
+            return None
+        try:
+            return await repo_settings.get_llm_provider(self.db)
+        except Exception:  # noqa: BLE001 - fall back to config
+            logger.debug("Could not read llm_provider override", exc_info=True)
+            return None
+
+    async def current_provider(self) -> str:
+        """Active chat provider: runtime override, then config."""
+        stored = await self._stored_provider()
+        provider = normalize_provider(
+            stored or getattr(self.settings, "LLM_PROVIDER", "deepseek")
+        )
+        if provider == "gemini" and not str(
+            getattr(self.settings, "GEMINI_API_KEY", "") or ""
+        ).strip():
+            raise LLMError(
+                "Gemini chat provider is selected but GEMINI_API_KEY is not set. "
+                "Switch back with /admin model deepseek."
+            )
+        return provider
+
+    async def current_model(self) -> str:
+        return self.model_for(await self.current_provider())
+
+    async def provider_status(self) -> dict[str, Any]:
+        stored = await self._stored_provider()
+        configured = normalize_provider(
+            getattr(self.settings, "LLM_PROVIDER", "deepseek")
+        )
+        provider = normalize_provider(stored or configured)
+        return {
+            "provider": provider,
+            "model": self.model_for(provider),
+            "source": "runtime" if stored else "config",
+            "override": stored,
+            "configured_provider": configured,
+            "deepseek_key_set": bool(
+                str(getattr(self.settings, "DEEPSEEK_API_KEY", "") or "").strip()
+            ),
+            "gemini_key_set": bool(
+                str(getattr(self.settings, "GEMINI_API_KEY", "") or "").strip()
+            ),
+        }
+
+    async def _gemini_thinking_level(self) -> str:
+        stored = None
+        if self.db is not None:
+            try:
+                stored = await repo_settings.get_gemini_thinking_level(self.db)
+            except Exception:  # noqa: BLE001 - fall back to config
+                stored = None
+        return normalize_thinking_level(
+            stored or getattr(self.settings, "GEMINI_THINKING_LEVEL", "low")
+        )
 
     # ------------------------------------------------------------------ chat
     async def chat(
@@ -74,11 +183,20 @@ class LLMClient:
         temperature: float | None = None,
         busy_notifier: Any = None,
     ) -> ChatResult:
-        """Call the model with retries. Raises ``LLMError`` on failure."""
+        """Call the active model with retries. Raises ``LLMError`` on failure."""
+        provider = await self.current_provider()
+        model = self.model_for(provider)
+        self.last_provider = provider
+        self.last_model = model
         await self._acquire(busy_notifier)
         try:
             return await self._chat_with_retries(
-                messages, tools=tools, max_tokens=max_tokens, temperature=temperature
+                messages,
+                provider=provider,
+                model=model,
+                tools=tools,
+                max_tokens=max_tokens,
+                temperature=temperature,
             )
         finally:
             self._semaphore.release()
@@ -104,34 +222,46 @@ class LLMClient:
         self,
         messages: list[dict[str, Any]],
         *,
+        provider: str,
+        model: str,
         tools: list[dict[str, Any]] | None,
         max_tokens: int | None,
         temperature: float | None,
     ) -> ChatResult:
         kwargs: dict[str, Any] = {
-            "model": self.settings.DEEPSEEK_MODEL,
+            "model": model,
             "messages": messages,
             "max_tokens": max_tokens or self.settings.LLM_MAX_OUTPUT_TOKENS,
-            "extra_body": {
-                "thinking": {"type": "enabled" if self.settings.LLM_THINKING else "disabled"}
-            },
         }
+        if provider == "gemini":
+            level = await self._gemini_thinking_level()
+            if level != "default":
+                kwargs["reasoning_effort"] = level
+            if temperature is not None:
+                kwargs["temperature"] = temperature
+        else:
+            kwargs["extra_body"] = {
+                "thinking": {
+                    "type": "enabled" if self.settings.LLM_THINKING else "disabled"
+                }
+            }
+            if temperature is not None and not self.settings.LLM_THINKING:
+                kwargs["temperature"] = temperature
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
-        if temperature is not None and not self.settings.LLM_THINKING:
-            kwargs["temperature"] = temperature
 
+        client = self._client_for(provider)
         last_error: Exception | None = None
         for attempt in range(3):
             started = time.monotonic()
             try:
                 response = await asyncio.wait_for(
-                    self.client.chat.completions.create(**kwargs),
+                    client.chat.completions.create(**kwargs),
                     timeout=float(self.settings.LLM_TIMEOUT_SECONDS),
                 )
                 latency_ms = int((time.monotonic() - started) * 1000)
-                return self._to_result(response, latency_ms)
+                return self._to_result(response, latency_ms, provider)
             except (openai.RateLimitError, openai.APITimeoutError, openai.APIConnectionError, openai.InternalServerError, TimeoutError) as exc:
                 last_error = exc
             except openai.APIStatusError as exc:
@@ -149,7 +279,7 @@ class LLMClient:
 
         raise LLMError(f"LLM unavailable after retries: {last_error}")
 
-    def _to_result(self, response: Any, latency_ms: int) -> ChatResult:
+    def _to_result(self, response: Any, latency_ms: int, provider: str) -> ChatResult:
         usage = getattr(response, "usage", None)
         prompt_tokens = _usage_int(usage, "prompt_tokens")
         completion_tokens = _usage_int(usage, "completion_tokens")
@@ -159,19 +289,27 @@ class LLMClient:
             details = getattr(usage, "prompt_tokens_details", None)
             if details is not None:
                 cached_tokens = int(getattr(details, "cached_tokens", 0) or cached_tokens)
-        cost = self.settings.estimate_cost_usd(prompt_tokens, cached_tokens, completion_tokens)
+        if provider == "gemini":
+            cost = self.settings.estimate_gemini_cost_usd(prompt_tokens, completion_tokens)
+        else:
+            cost = self.settings.estimate_cost_usd(
+                prompt_tokens, cached_tokens, completion_tokens
+            )
         return ChatResult(
             message=response.choices[0].message,
-            model=getattr(response, "model", self.settings.DEEPSEEK_MODEL),
+            model=getattr(response, "model", None) or self.model_for(provider),
             prompt_tokens=prompt_tokens,
             cached_tokens=cached_tokens,
             completion_tokens=completion_tokens,
             latency_ms=latency_ms,
             cost_usd=cost,
+            provider=provider,
         )
 
     # --------------------------------------------------------------- balance
     async def get_balance(self) -> BalanceInfo:
+        if not str(getattr(self.settings, "DEEPSEEK_API_KEY", "") or "").strip():
+            raise LLMError("DEEPSEEK_API_KEY is not set; cannot check DeepSeek balance.")
         url = self.settings.DEEPSEEK_BASE_URL.rstrip("/") + "/user/balance"
         headers = {"Authorization": f"Bearer {self.settings.DEEPSEEK_API_KEY}"}
         async with httpx.AsyncClient(timeout=20.0) as client:

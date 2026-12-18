@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 
 from ..agent.tools.admin import admin_refresh_links as refresh_links_tool
-from ..config import GEMINI_THINKING_LEVELS
+from ..config import GEMINI_THINKING_LEVELS, LLM_PROVIDERS, normalize_provider
 from ..db import repo_settings, repo_usage
 from ..timeutil import get_zone, local_day_bounds, now_utc
 from .helpers import build_ctx, is_owner, scope_id_for
@@ -116,7 +116,7 @@ def setup(bot: Any) -> None:
         end = local_day_bounds(today + timedelta(days=1), tz)[0]
         rows = await repo_usage.usage_by_user(bot.db, start, end)
         totals = await repo_usage.totals_between(bot.db, start, end)
-        gemini = await repo_usage.kind_usage_between(bot.db, start, end, kind="vision")
+        gemini = await repo_usage.gemini_usage_between(bot.db, start, end)
         if not rows and not gemini["calls"]:
             await interaction.response.send_message(
                 f"No usage in the last {period}.", ephemeral=True
@@ -131,7 +131,7 @@ def setup(bot: Any) -> None:
         summary = (
             f"Usage ({period}): {totals['requests']} requests, "
             f"${totals['cost_usd']:.4f} estimated total.\n"
-            f"Gemini vision: {gemini['calls']} calls, "
+            f"Gemini: {gemini['calls']} calls, "
             f"${gemini['cost_usd']:.4f} estimated.\n"
         )
         await interaction.response.send_message(
@@ -228,7 +228,7 @@ def setup(bot: Any) -> None:
         name="gemini", description="Gemini vision spend and thinking level."
     )
 
-    @gemini.command(name="usage", description="Spend and calls for Gemini vision.")
+    @gemini.command(name="usage", description="Spend and calls for Gemini (vision and chat).")
     @OWNER_ONLY
     @app_commands.describe(period="today, 7d or 30d.")
     async def gemini_usage(interaction: discord.Interaction, period: str = "today") -> None:
@@ -238,12 +238,10 @@ def setup(bot: Any) -> None:
             )
             return
         start, end = _admin_period_bounds(bot.settings, period)
-        totals = await repo_usage.kind_usage_between(bot.db, start, end, kind="vision")
-        models = await repo_usage.usage_by_model_between(
-            bot.db, start, end, kind="vision"
-        )
+        totals = await repo_usage.gemini_usage_between(bot.db, start, end)
+        models = await repo_usage.gemini_usage_by_model_between(bot.db, start, end)
         lines = [
-            f"Gemini vision usage ({period}):",
+            f"Gemini usage ({period}):",
             f"• Calls: {totals['calls']} ({totals['errors']} error(s))",
             f"• Tokens: {totals['prompt_tokens']} in + {totals['completion_tokens']} out",
             f"• Estimated spend: ${totals['cost_usd']:.6f}",
@@ -256,7 +254,7 @@ def setup(bot: Any) -> None:
                     f"${float(row['cost_usd']):.6f}"
                 )
         vision = getattr(bot, "vision", None)
-        if vision is not None and getattr(vision, "enabled", False):
+        if vision is not None:
             info = await vision.thinking_level_info()
             lines.append(
                 f"Thinking level: {info['level']} ({info['source']})"
@@ -321,6 +319,83 @@ def setup(bot: Any) -> None:
         )
 
     admin.add_command(gemini)
+
+    @admin.command(
+        name="model",
+        description="Show or swap the main chat AI provider (deepseek or gemini).",
+    )
+    @OWNER_ONLY
+    @app_commands.describe(
+        provider="deepseek, gemini, or reset (back to the configured default)."
+    )
+    async def admin_model(
+        interaction: discord.Interaction, provider: str | None = None
+    ) -> None:
+        llm = getattr(bot, "llm", None)
+        if provider is None:
+            if llm is not None and hasattr(llm, "provider_status"):
+                status = await llm.provider_status()
+                text = (
+                    f"Main chat provider: **{status['provider']}** ({status['source']})\n"
+                    f"Model: **{status['model']}**\n"
+                    f"DeepSeek key set: {'yes' if status['deepseek_key_set'] else 'no'}\n"
+                    f"Gemini key set: {'yes' if status['gemini_key_set'] else 'no'}"
+                )
+            else:
+                current = normalize_provider(getattr(bot.settings, "LLM_PROVIDER", "deepseek"))
+                model = (
+                    bot.settings.GEMINI_CHAT_MODEL
+                    if current == "gemini"
+                    else bot.settings.DEEPSEEK_MODEL
+                )
+                text = f"Main chat provider: **{current}** (config)\nModel: **{model}**"
+            await interaction.response.send_message(text, ephemeral=True)
+            return
+        cleaned = provider.strip().lower()
+        if cleaned in {"reset", "clear"}:
+            async with bot.db.atomic() as tx:
+                cleared = await repo_settings.clear_llm_provider(tx)
+            configured = normalize_provider(getattr(bot.settings, "LLM_PROVIDER", "deepseek"))
+            await interaction.response.send_message(
+                (
+                    f"Reset to configured provider **{configured}**."
+                    if cleared
+                    else f"No runtime override was set; using configured provider **{configured}**."
+                ),
+                ephemeral=True,
+            )
+            return
+        if cleaned not in LLM_PROVIDERS:
+            await interaction.response.send_message(
+                f"Invalid provider `{provider}`. Use one of: {', '.join(LLM_PROVIDERS)}, "
+                "or reset.",
+                ephemeral=True,
+            )
+            return
+        if cleaned == "gemini" and not str(
+            getattr(bot.settings, "GEMINI_API_KEY", "") or ""
+        ).strip():
+            await interaction.response.send_message(
+                "Cannot switch to gemini: GEMINI_API_KEY is not set.", ephemeral=True
+            )
+            return
+        if cleaned == "deepseek" and not str(
+            getattr(bot.settings, "DEEPSEEK_API_KEY", "") or ""
+        ).strip():
+            await interaction.response.send_message(
+                "Cannot switch to deepseek: DEEPSEEK_API_KEY is not set.", ephemeral=True
+            )
+            return
+        async with bot.db.atomic() as tx:
+            await repo_settings.set_llm_provider(tx, cleaned)
+        model = (
+            llm.model_for(cleaned)
+            if llm is not None and hasattr(llm, "model_for")
+            else cleaned
+        )
+        await interaction.response.send_message(
+            f"Main chat provider set to **{cleaned}** ({model}).", ephemeral=True
+        )
 
     @admin.command(name="reload-persona", description="Reload config/persona.txt.")
     @OWNER_ONLY

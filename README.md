@@ -119,7 +119,8 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `DISCORD_TOKEN` | — | Bot token (required). |
 | `OWNER_USER_ID` | — | Numeric Discord id (required). Authorization uses **only** this. |
 | `OWNER_USERNAME` | `micoolman` | Display only. Never used for authorization. |
-| `DEEPSEEK_API_KEY` | — | API key (required). |
+| `LLM_PROVIDER` | `deepseek` | Main chat provider: `deepseek` or `gemini`. Runtime swap via `/admin model`. |
+| `DEEPSEEK_API_KEY` | — | API key (required unless `LLM_PROVIDER=gemini`). |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI-compatible endpoint. |
 | `DEEPSEEK_MODEL` | `deepseek-flash` | Model id. |
 | `LLM_THINKING` | `false` | Enable DeepSeek thinking mode (slower, pricier). |
@@ -153,6 +154,7 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `GEMINI_API_KEY` | empty | Google Gemini API key; empty disables all vision features. |
 | `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com` | Gemini API base URL. |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Cheap vision model used to describe images (2.5 Flash-Lite can be used for future batch jobs). |
+| `GEMINI_CHAT_MODEL` | `gemini-3.5-flash-lite` | Gemini model used when the main chat provider is swapped to `gemini`. |
 | `GEMINI_THINKING_LEVEL` | `low` | Gemini thinking level: `minimal`, `low`, `medium`, `high`, or `default` (omit thinkingConfig). Runtime override via `/admin gemini thinking`. |
 | `GEMINI_TIMEOUT_SECONDS` | `20` | Per-call Gemini timeout. |
 | `VISION_MAX_CONCURRENCY` | `2` | Concurrent Gemini vision calls. |
@@ -204,7 +206,8 @@ Owner only (ephemeral):
 - `/admin silence [enabled]` — pause non-owner requests while indexing/digests keep running
 - `/admin feature <name> [key] [value]` (optional-feature settings)
 - `/admin refresh-links [limit] [channel]` — regenerate fresh CDN links for stored images
-- `/admin gemini usage [today|7d|30d]` — Gemini vision calls, tokens and estimated spend
+- `/admin model [deepseek|gemini|reset]` — show or swap the main chat AI provider
+- `/admin gemini usage [today|7d|30d]` — Gemini calls (vision + chat), tokens and estimated spend
 - `/admin gemini thinking [minimal|low|medium|high|default|reset]` — show or set the Gemini thinking level
 - `/admin digest-backfill [days]`
 
@@ -399,11 +402,11 @@ vision model (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`):
 - Descriptions are cached per scope in `image_descriptions` (and reused by URL for
   reposts), so repeat views cost nothing. Image bytes are still downloaded
   transiently into memory only; nothing is persisted to disk.
-- Vision calls are logged in `usage_log` with `kind='vision'` and count toward the
-  daily budget estimate. `/admin gemini usage` shows call counts, tokens, errors,
-  per-model breakdown and estimated Gemini spend (from `PRICE_GEMINI_*` config;
-  Gemini has no live balance endpoint). If the key is missing, vision features are
-  disabled and the rest of the bot works unchanged.
+- Gemini calls (vision, chat and digests) are logged in `usage_log` with the model
+  name and count toward the daily budget estimate. `/admin gemini usage` shows
+  call counts, tokens, errors, per-model breakdown and estimated Gemini spend
+  (from `PRICE_GEMINI_*` config; Gemini has no live balance endpoint). If the key
+  is missing, vision features are disabled and the rest of the bot works unchanged.
 - Thinking effort is configurable with `GEMINI_THINKING_LEVEL` and can be changed
   at runtime with `/admin gemini thinking <level>` (`minimal`, `low`, `medium`,
   `high`, `default` to omit, or `reset` to return to config). Gemini 3.x uses
@@ -430,6 +433,23 @@ images scored by how often the identical file was reposted in the server
 (`reposts`), how many tags it has, and how often the bot has sent it back
 (`image_recalls`). `/image top` shows those directly. `/image find` falls back
 to the popular list when nothing matches the words.
+
+## Swapping the main chat model
+
+The main agent can run on DeepSeek or Gemini's OpenAI-compatible endpoint:
+
+- Set `LLM_PROVIDER=deepseek` or `LLM_PROVIDER=gemini` in `.env` for the default.
+- Swap at runtime (no restart) with `/admin model gemini`, `/admin model deepseek`,
+  or `/admin model reset` (back to the env default). `/admin model` with no argument
+  shows the active provider/model and whether each API key is set.
+- In chat, the bot owner can ask the same via the `admin_set_chat_provider` tool
+  (e.g. "swap the chat model to gemini").
+- Gemini chat uses `GEMINI_CHAT_MODEL` via `https://generativelanguage.googleapis.com/v1beta/openai/`
+  with full tool calling. Its thinking effort comes from the same
+  `GEMINI_THINKING_LEVEL` / `/admin gemini thinking` setting, passed as
+  `reasoning_effort`. Costs use `PRICE_GEMINI_*`; DeepSeek costs use `PRICE_*`.
+- If Gemini is selected without `GEMINI_API_KEY`, the bot returns an error and
+  tells the owner to switch back.
 
 ## Digests
 

@@ -119,7 +119,12 @@ class AgentRunner:
             except LLMError as exc:
                 result.llm_seconds += time.monotonic() - chat_started
                 logger.error("LLM failure: %s", exc)
-                await self._log_usage(ctx, kind, error=str(exc))
+                await self._log_usage(
+                    ctx,
+                    kind,
+                    model=getattr(self.llm, "last_model", None),
+                    error=str(exc),
+                )
                 result.error = str(exc)
                 return result
             result.llm_seconds += time.monotonic() - chat_started
@@ -145,6 +150,7 @@ class AgentRunner:
             await self._log_usage(
                 ctx,
                 kind,
+                model=chat.model,
                 prompt_tokens=chat.prompt_tokens,
                 cached_tokens=chat.cached_tokens,
                 completion_tokens=chat.completion_tokens,
@@ -269,6 +275,7 @@ class AgentRunner:
         ctx: Any,
         kind: str,
         *,
+        model: str | None = None,
         prompt_tokens: int = 0,
         cached_tokens: int = 0,
         completion_tokens: int = 0,
@@ -283,7 +290,7 @@ class AgentRunner:
                 scope_id=ctx.scope_id,
                 user_id=ctx.requester_id,
                 kind=kind,
-                model=self.settings.DEEPSEEK_MODEL,
+                model=model or self.settings.DEEPSEEK_MODEL,
                 prompt_tokens=prompt_tokens,
                 cached_tokens=cached_tokens,
                 completion_tokens=completion_tokens,

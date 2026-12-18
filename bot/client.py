@@ -55,7 +55,7 @@ class BotApp(commands.Bot):
         self.settings = settings
 
         self.db = Database(settings.db_path)
-        self.llm = LLMClient(settings)
+        self.llm = LLMClient(settings, self.db)
         self.registry = ToolRegistry()
         register_core_tools(self.registry)
 

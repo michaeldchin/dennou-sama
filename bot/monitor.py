@@ -20,6 +20,9 @@ class BalanceMonitor:
         self.settings = bot.settings
 
     async def check(self) -> None:
+        if not str(getattr(self.settings, "DEEPSEEK_API_KEY", "") or "").strip():
+            logger.debug("Skipping DeepSeek balance check; DEEPSEEK_API_KEY not set")
+            return
         try:
             info = await self.bot.llm.get_balance()
         except Exception:  # noqa: BLE001 - never crash on a monitor failure

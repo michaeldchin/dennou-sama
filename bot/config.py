@@ -24,6 +24,19 @@ DEFAULT_PERSONA = (
 
 
 GEMINI_THINKING_LEVELS = ("minimal", "low", "medium", "high", "default")
+LLM_PROVIDERS = ("deepseek", "gemini")
+
+
+def normalize_thinking_level(value: str | None) -> str:
+    """Return a valid thinking level, falling back to ``default`` (omit)."""
+    level = str(value or "").strip().lower()
+    return level if level in GEMINI_THINKING_LEVELS else "default"
+
+
+def normalize_provider(value: str | None) -> str:
+    """Return a supported chat provider name (defaults to deepseek)."""
+    provider = str(value or "").strip().lower()
+    return provider if provider in LLM_PROVIDERS else "deepseek"
 
 
 class Settings(BaseSettings):
@@ -45,6 +58,9 @@ class Settings(BaseSettings):
     OWNER_USERNAME: str = "micoolman"
 
     # LLM --------------------------------------------------------------------
+    # Main chat provider: "deepseek" or "gemini". Can be swapped at runtime
+    # with /admin model (stored in kv_settings as llm_provider).
+    LLM_PROVIDER: str = "deepseek"
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
     DEEPSEEK_MODEL: str = "deepseek-flash"
     LLM_THINKING: bool = False
@@ -97,6 +113,8 @@ class Settings(BaseSettings):
     # Interactive image analysis. For future batch jobs, 2.5-flash-lite can be
     # selected via a separate setting/override.
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    # Gemini model used when the main chat provider is swapped to Gemini.
+    GEMINI_CHAT_MODEL: str = "gemini-3.5-flash-lite"
     # Thinking level for vision calls: minimal, low, medium, high, or default
     # (omit thinkingConfig and let the model decide). Runtime override via
     # /admin gemini thinking.
@@ -201,15 +219,26 @@ class Settings(BaseSettings):
         ) / 1_000_000
         return round(cost, 8)
 
-    def estimate_vision_cost_usd(
+    def estimate_gemini_cost_usd(
         self, prompt_tokens: int, completion_tokens: int
     ) -> float:
-        """Estimate USD cost of one Gemini vision call."""
+        """Estimate USD cost of one Gemini call (vision or chat)."""
         cost = (
             max(0, prompt_tokens) * self.PRICE_GEMINI_INPUT_PER_MTOK
             + max(0, completion_tokens) * self.PRICE_GEMINI_OUTPUT_PER_MTOK
         ) / 1_000_000
         return round(cost, 8)
+
+    def estimate_vision_cost_usd(
+        self, prompt_tokens: int, completion_tokens: int
+    ) -> float:
+        """Estimate USD cost of one Gemini vision call."""
+        return self.estimate_gemini_cost_usd(prompt_tokens, completion_tokens)
+
+    @property
+    def gemini_openai_base_url(self) -> str:
+        """Gemini OpenAI-compatible chat endpoint derived from GEMINI_BASE_URL."""
+        return self.GEMINI_BASE_URL.rstrip("/") + "/v1beta/openai/"
 
     def validate_runtime(self) -> list[str]:
         """Return a list of human-readable problems with the configuration."""
@@ -218,8 +247,21 @@ class Settings(BaseSettings):
             problems.append("DISCORD_TOKEN is not set")
         if not self.OWNER_USER_ID:
             problems.append("OWNER_USER_ID is not set")
-        if not self.DEEPSEEK_API_KEY:
-            problems.append("DEEPSEEK_API_KEY is not set")
+        provider = normalize_provider(self.LLM_PROVIDER)
+        if provider == "gemini":
+            if not self.DEEPSEEK_API_KEY:
+                logger.warning(
+                    "DEEPSEEK_API_KEY is not set; cannot swap back to DeepSeek"
+                )
+            if not self.GEMINI_API_KEY:
+                problems.append("GEMINI_API_KEY is not set for LLM_PROVIDER=gemini")
+        else:
+            if not self.DEEPSEEK_API_KEY:
+                problems.append("DEEPSEEK_API_KEY is not set")
+            if not self.GEMINI_API_KEY:
+                logger.warning(
+                    "GEMINI_API_KEY is not set; Gemini vision/chat swap is disabled"
+                )
         try:
             from zoneinfo import ZoneInfo
 

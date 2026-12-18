@@ -84,6 +84,29 @@ async def clear_scope_persona(ex: Executor, scope_id: str) -> bool:
     return True
 
 
+# -------------------------------------------------------- chat model provider
+LLM_PROVIDER_KEY = "llm_provider"
+
+
+async def get_llm_provider(ex: Executor) -> str | None:
+    value = await kv_get(ex, LLM_PROVIDER_KEY)
+    if value is None:
+        return None
+    cleaned = str(value).strip().lower()
+    return cleaned or None
+
+
+async def set_llm_provider(ex: Executor, provider: str) -> None:
+    await kv_set(ex, LLM_PROVIDER_KEY, provider)
+
+
+async def clear_llm_provider(ex: Executor) -> bool:
+    if await get_llm_provider(ex) is None:
+        return False
+    await kv_delete(ex, LLM_PROVIDER_KEY)
+    return True
+
+
 # ------------------------------------------------------ gemini runtime settings
 GEMINI_THINKING_LEVEL_KEY = "gemini_thinking_level"
 
