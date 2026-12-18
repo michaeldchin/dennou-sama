@@ -232,36 +232,26 @@ async def test_gemini_usage_breakdown_and_report(ctx, settings):
         est_cost_usd=0.001,
         request_id="req-1",
     )
-    await repo_usage.log_usage(
-        ctx.db,
-        scope_id=ctx.scope_id,
-        user_id=ctx.requester_id,
-        kind="chat",
-        model="gemini-3.5-flash-lite",
-        prompt_tokens=60,
-        completion_tokens=30,
-        est_cost_usd=0.0002,
-    )
 
-    totals = await repo_usage.gemini_usage_between(
-        ctx.db, "2000-01-01T00:00:00+00:00", "2100-01-01T00:00:00+00:00"
+    totals = await repo_usage.kind_usage_between(
+        ctx.db, "2000-01-01T00:00:00+00:00", "2100-01-01T00:00:00+00:00", kind="vision"
     )
-    assert totals["calls"] == 3
+    assert totals["calls"] == 2
     assert totals["errors"] == 1
-    assert totals["prompt_tokens"] == 160
-    assert totals["completion_tokens"] == 55
-    assert totals["cost_usd"] == pytest.approx(0.00025)
+    assert totals["prompt_tokens"] == 100
+    assert totals["completion_tokens"] == 25
+    assert totals["cost_usd"] == pytest.approx(0.00005)
 
-    models = await repo_usage.gemini_usage_by_model_between(
-        ctx.db, "2000-01-01T00:00:00+00:00", "2100-01-01T00:00:00+00:00"
+    models = await repo_usage.usage_by_model_between(
+        ctx.db, "2000-01-01T00:00:00+00:00", "2100-01-01T00:00:00+00:00", kind="vision"
     )
     assert [row["model"] for row in models] == ["gemini-3.5-flash-lite"]
 
     report = await admin_usage_report(ctx, "today")
-    assert report["gemini"]["calls"] == 3
-    assert report["gemini"]["errors"] == 1
-    assert report["gemini"]["est_cost_usd"] == pytest.approx(0.00025)
-    assert report["gemini"]["models"][0]["model"] == "gemini-3.5-flash-lite"
+    assert report["gemini_vision"]["calls"] == 2
+    assert report["gemini_vision"]["errors"] == 1
+    assert report["gemini_vision"]["est_cost_usd"] == pytest.approx(0.00005)
+    assert report["gemini_vision"]["models"][0]["model"] == "gemini-3.5-flash-lite"
 
 
 @pytest.mark.asyncio

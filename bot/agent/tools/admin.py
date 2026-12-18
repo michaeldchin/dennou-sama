@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import discord
 from apscheduler.triggers.cron import CronTrigger
 
-from ...config import GEMINI_THINKING_LEVELS, LLM_PROVIDERS, normalize_provider
+from ...config import GEMINI_THINKING_LEVELS
 from ...db import repo_messages, repo_settings, repo_usage, repo_users
 from ...timeutil import get_zone, local_day_bounds
 from .common import clamp_limit
@@ -77,9 +77,9 @@ def register(registry: ToolRegistry) -> None:
     registry.register(Tool(
         name="admin_gemini_usage",
         description=(
-            "Owner-only: how much was spent on Gemini (vision and chat) for a period: "
-            "calls, errors, tokens, per-model breakdown, estimated USD and current "
-            "thinking level."
+            "Owner-only: how much was spent on Gemini vision for a period: calls, "
+            "errors, tokens, per-model breakdown, estimated USD and current thinking "
+            "level."
         ),
         parameters=object_schema(
             {"period": string("Reporting period.", enum=PERIODS)}, required=["period"]
@@ -102,23 +102,6 @@ def register(registry: ToolRegistry) -> None:
             required=["level"],
         ),
         handler=admin_set_gemini_thinking, owner_only=True,
-    ))
-    registry.register(Tool(
-        name="admin_set_chat_provider",
-        description=(
-            "Owner-only: show or swap the main chat AI provider between deepseek "
-            "and gemini (use provider='show' to inspect, 'reset' to return to config)."
-        ),
-        parameters=object_schema(
-            {
-                "provider": string(
-                    "Provider to use, 'show', or 'reset'.",
-                    enum=[*LLM_PROVIDERS, "show", "reset"],
-                )
-            },
-            required=["provider"],
-        ),
-        handler=admin_set_chat_provider, owner_only=True,
     ))
     registry.register(Tool(
         name="admin_get_balance",
@@ -316,9 +299,11 @@ async def admin_usage_report(ctx: Any, period: str) -> dict[str, Any]:
     start_iso, end_iso = _period_bounds(ctx, period)
     rows = await repo_usage.usage_by_user(ctx.db, start_iso, end_iso)
     totals = await repo_usage.totals_between(ctx.db, start_iso, end_iso)
-    gemini_totals = await repo_usage.gemini_usage_between(ctx.db, start_iso, end_iso)
-    gemini_models = await repo_usage.gemini_usage_by_model_between(
-        ctx.db, start_iso, end_iso
+    gemini_totals = await repo_usage.kind_usage_between(
+        ctx.db, start_iso, end_iso, kind="vision"
+    )
+    gemini_models = await repo_usage.usage_by_model_between(
+        ctx.db, start_iso, end_iso, kind="vision"
     )
     return {
         "period": period,
@@ -338,7 +323,7 @@ async def admin_usage_report(ctx: Any, period: str) -> dict[str, Any]:
             }
             for row in rows
         ],
-        "gemini": {
+        "gemini_vision": {
             "calls": gemini_totals["calls"],
             "errors": gemini_totals["errors"],
             "prompt_tokens": gemini_totals["prompt_tokens"],
@@ -365,10 +350,14 @@ async def admin_gemini_usage(ctx: Any, period: str = "today") -> dict[str, Any]:
     if period not in PERIODS:
         return {"error": "period must be today, 7d or 30d."}
     start_iso, end_iso = _period_bounds(ctx, period)
-    totals = await repo_usage.gemini_usage_between(ctx.db, start_iso, end_iso)
-    models = await repo_usage.gemini_usage_by_model_between(ctx.db, start_iso, end_iso)
+    totals = await repo_usage.kind_usage_between(
+        ctx.db, start_iso, end_iso, kind="vision"
+    )
+    models = await repo_usage.usage_by_model_between(
+        ctx.db, start_iso, end_iso, kind="vision"
+    )
     vision = getattr(ctx.bot, "vision", None)
-    if vision is not None:
+    if vision is not None and getattr(vision, "enabled", False):
         thinking = await vision.thinking_level_info()
     else:
         thinking = {
@@ -433,45 +422,6 @@ async def admin_set_gemini_thinking(ctx: Any, level: str) -> dict[str, Any]:
     async with ctx.db.atomic() as tx:
         await repo_settings.set_gemini_thinking_level(tx, cleaned)
     return {"ok": True, "level": cleaned, "source": "runtime"}
-
-
-async def admin_set_chat_provider(ctx: Any, provider: str) -> dict[str, Any]:
-    """Show or swap the main chat AI provider (owner-only tool)."""
-    cleaned = str(provider or "").strip().lower()
-    llm = getattr(ctx.bot, "llm", None)
-    if cleaned in {"", "show", "status"}:
-        if llm is not None and hasattr(llm, "provider_status"):
-            return {"ok": True, **await llm.provider_status()}
-        current = normalize_provider(getattr(ctx.settings, "LLM_PROVIDER", "deepseek"))
-        return {"ok": True, "provider": current, "source": "config"}
-    if cleaned in {"reset", "clear"}:
-        async with ctx.db.atomic() as tx:
-            cleared = await repo_settings.clear_llm_provider(tx)
-        configured = normalize_provider(getattr(ctx.settings, "LLM_PROVIDER", "deepseek"))
-        return {
-            "ok": True,
-            "reset": cleared,
-            "provider": configured,
-            "source": "config",
-        }
-    if cleaned not in LLM_PROVIDERS:
-        return {
-            "error": (
-                f"provider must be one of {', '.join(LLM_PROVIDERS)}, show, or reset."
-            )
-        }
-    if cleaned == "gemini" and not str(
-        getattr(ctx.settings, "GEMINI_API_KEY", "") or ""
-    ).strip():
-        return {"error": "Cannot switch to gemini: GEMINI_API_KEY is not set."}
-    if cleaned == "deepseek" and not str(
-        getattr(ctx.settings, "DEEPSEEK_API_KEY", "") or ""
-    ).strip():
-        return {"error": "Cannot switch to deepseek: DEEPSEEK_API_KEY is not set."}
-    async with ctx.db.atomic() as tx:
-        await repo_settings.set_llm_provider(tx, cleaned)
-    model = llm.model_for(cleaned) if llm is not None and hasattr(llm, "model_for") else None
-    return {"ok": True, "provider": cleaned, "model": model, "source": "runtime"}
 
 
 async def admin_get_balance(ctx: Any) -> dict[str, Any]:
