@@ -90,6 +90,52 @@ async def usage_by_user(ex: Executor, start_iso: str, end_iso: str) -> list[Any]
     )
 
 
+async def kind_usage_between(
+    ex: Executor, start_iso: str, end_iso: str, *, kind: str
+) -> dict[str, Any]:
+    """Totals for one usage kind (e.g. ``vision``) in a time window."""
+    row = await ex.fetchone(
+        """SELECT COUNT(*) AS calls,
+                  SUM(CASE WHEN error IS NOT NULL AND error != '' THEN 1 ELSE 0 END)
+                      AS errors,
+                  COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                  COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                  COALESCE(SUM(est_cost_usd), 0) AS cost_usd
+           FROM usage_log WHERE ts >= ? AND ts < ? AND kind = ?""",
+        (start_iso, end_iso, kind),
+    )
+    if row is None:
+        return {"calls": 0, "errors": 0, "prompt_tokens": 0,
+                "completion_tokens": 0, "cost_usd": 0.0}
+    return {
+        "calls": int(row["calls"] or 0),
+        "errors": int(row["errors"] or 0),
+        "prompt_tokens": int(row["prompt_tokens"] or 0),
+        "completion_tokens": int(row["completion_tokens"] or 0),
+        "cost_usd": float(row["cost_usd"] or 0.0),
+    }
+
+
+async def usage_by_model_between(
+    ex: Executor, start_iso: str, end_iso: str, *, kind: str
+) -> list[Any]:
+    """Per-model breakdown for one usage kind in a time window."""
+    return await ex.fetchall(
+        """SELECT model,
+                  COUNT(*) AS calls,
+                  SUM(CASE WHEN error IS NOT NULL AND error != '' THEN 1 ELSE 0 END)
+                      AS errors,
+                  COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                  COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                  COALESCE(SUM(est_cost_usd), 0) AS cost_usd
+           FROM usage_log
+           WHERE ts >= ? AND ts < ? AND kind = ?
+           GROUP BY model
+           ORDER BY cost_usd DESC, model ASC""",
+        (start_iso, end_iso, kind),
+    )
+
+
 async def totals_between(ex: Executor, start_iso: str, end_iso: str) -> dict[str, float]:
     row = await ex.fetchone(
         """SELECT COUNT(DISTINCT COALESCE(request_id, 'row:' || id)) AS requests,

@@ -241,6 +241,14 @@ def _has_image_extension(filename: str | None) -> bool:
     return bool(filename) and Path(filename).suffix.lower() in _IMAGE_EXTENSIONS
 
 
+def looks_like_image(content_type: str | None, filename: str | None) -> bool:
+    """True when the content type or filename indicates an image attachment."""
+    ct = (content_type or "").split(";")[0].strip().lower()
+    if ct.startswith("image/"):
+        return True
+    return _has_image_extension(filename)
+
+
 def safe_image_filename(filename: str | None, content_type: str | None) -> str:
     """Produce a safe, image-like filename for re-uploading an attachment."""
     base = Path(filename or "").name.strip()

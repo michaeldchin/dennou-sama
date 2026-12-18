@@ -23,6 +23,9 @@ DEFAULT_PERSONA = (
 )
 
 
+GEMINI_THINKING_LEVELS = ("minimal", "low", "medium", "high", "default")
+
+
 class Settings(BaseSettings):
     """Typed configuration. Every value is overridable from the environment."""
 
@@ -86,6 +89,27 @@ class Settings(BaseSettings):
     # When images are attached, send them with no text at all.
     IMAGE_REPLY_SILENT: bool = True
 
+    # Vision (Gemini) --------------------------------------------------------
+    # Optional image understanding. Disabled automatically when no key is set.
+    VISION_ENABLED: bool = True
+    GEMINI_API_KEY: str = ""
+    GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com"
+    # Interactive image analysis. For future batch jobs, 2.5-flash-lite can be
+    # selected via a separate setting/override.
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    # Thinking level for vision calls: minimal, low, medium, high, or default
+    # (omit thinkingConfig and let the model decide). Runtime override via
+    # /admin gemini thinking.
+    GEMINI_THINKING_LEVEL: str = "low"
+    GEMINI_TIMEOUT_SECONDS: float = 20.0
+    VISION_MAX_CONCURRENCY: int = 2
+    # Auto-describe images on the request message, replies and linked posts.
+    VISION_AUTO_ANALYZE: bool = True
+    VISION_AUTO_ANALYZE_REPLIES: bool = True
+    VISION_AUTO_MAX_IMAGES: int = 2
+    PRICE_GEMINI_INPUT_PER_MTOK: float = 0.10
+    PRICE_GEMINI_OUTPUT_PER_MTOK: float = 0.40
+
     # Features ---------------------------------------------------------------
     FEATURES_ENABLED: str = ""
 
@@ -131,6 +155,11 @@ class Settings(BaseSettings):
         return [p.lower() for p in _split_csv(self.FEATURES_ENABLED)]
 
     @property
+    def vision_enabled(self) -> bool:
+        """True when image understanding is enabled and configured."""
+        return bool(self.VISION_ENABLED and (self.GEMINI_API_KEY or "").strip())
+
+    @property
     def db_path(self) -> Path:
         return Path(self.DB_PATH)
 
@@ -169,6 +198,16 @@ class Settings(BaseSettings):
             uncached * self.PRICE_INPUT_PER_MTOK
             + cached_tokens * self.PRICE_INPUT_CACHED_PER_MTOK
             + completion_tokens * self.PRICE_OUTPUT_PER_MTOK
+        ) / 1_000_000
+        return round(cost, 8)
+
+    def estimate_vision_cost_usd(
+        self, prompt_tokens: int, completion_tokens: int
+    ) -> float:
+        """Estimate USD cost of one Gemini vision call."""
+        cost = (
+            max(0, prompt_tokens) * self.PRICE_GEMINI_INPUT_PER_MTOK
+            + max(0, completion_tokens) * self.PRICE_GEMINI_OUTPUT_PER_MTOK
         ) / 1_000_000
         return round(cost, 8)
 

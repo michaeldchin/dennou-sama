@@ -11,6 +11,7 @@ from discord import app_commands
 
 from ..agent.tools import images as image_tools
 from ..db import repo_calendar, repo_preferences, repo_reminders, repo_users
+from ..link_refresh import looks_like_image
 from ..timeutil import get_zone, local_str
 from ..validation import validate_injected_text
 from .helpers import build_ctx, is_owner, scope_id_for
@@ -51,7 +52,7 @@ HELP_TEXT = """**What I can do**
 • Remember things: "remember that Sam is allergic to shrimp".
 • Calendar: "add game night every Friday at 8pm", "what's on the calendar this week?".
 • Reminders: "remind me in 2 hours to take the pizza out", "remind @bob tomorrow at 9 about the game".
-• Images: "send the classic dog meme", "tag this image as funny". A bare saved tag (e.g. "dog") posts a tagged image.
+• Images: "send the classic dog meme", "tag this image as funny", "describe this screenshot". A bare saved tag (e.g. "dog") posts a tagged image.
 • General help: writing, code, math, brainstorming.
 
 **Tips**
@@ -317,6 +318,61 @@ def setup(bot: Any) -> None:
             f"**{result['filename']}** (message {result['message_id']}) — tags: {tags}",
             ephemeral=True,
         )
+
+    @image_group.command(
+        name="describe",
+        description="Describe what an image shows using a vision model.",
+    )
+    @app_commands.describe(
+        message_id="Message with the image (default: the latest image in this channel).",
+        question="Optional question about the image (e.g. 'what breed is the dog?').",
+        attachment="Analyze this image attachment directly instead of a stored image.",
+    )
+    async def image_describe(
+        interaction: discord.Interaction,
+        message_id: int | None = None,
+        question: str | None = None,
+        attachment: discord.Attachment | None = None,
+    ) -> None:
+        vision = getattr(bot, "vision", None)
+        if vision is None or not getattr(vision, "enabled", False):
+            await interaction.response.send_message(
+                "Image understanding is not configured. Set GEMINI_API_KEY to enable it.",
+                ephemeral=True,
+            )
+            return
+        if attachment is not None and not looks_like_image(
+            getattr(attachment, "content_type", None) or "",
+            getattr(attachment, "filename", None),
+        ):
+            await interaction.response.send_message(
+                "That attachment is not an image.", ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        ctx = await build_ctx(bot, interaction)
+        if attachment is not None:
+            result = await vision.describe_live_attachment(
+                ctx, attachment, question=question
+            )
+        else:
+            result = await vision.describe_target(
+                ctx, message_id=message_id, question=question
+            )
+        if not result.get("ok"):
+            await interaction.followup.send(
+                str(result.get("error") or "Could not analyze that image."),
+                ephemeral=True,
+            )
+            return
+        lines = [str(result.get("description") or "").strip()]
+        tags = result.get("tags") or []
+        if tags:
+            lines.append("Tags: " + ", ".join(str(tag) for tag in tags))
+        if result.get("cached"):
+            lines.append("_(cached)_")
+        await interaction.followup.send("\n".join(lines)[:1900], ephemeral=True)
 
     bot.tree.add_command(image_group)
 

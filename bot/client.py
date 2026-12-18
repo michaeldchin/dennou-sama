@@ -30,6 +30,7 @@ from .link_refresh import LinkRefresher
 from .monitor import BalanceMonitor
 from .scheduler import BotScheduler
 from .timeutil import now_iso
+from .vision import VisionService
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,7 @@ class BotApp(commands.Bot):
         self.invoker = InvocationHandler(self)
         self.link_refresher = LinkRefresher(self)
         self.image_history = RecentImageHistory()
+        self.vision = VisionService(settings, self.db)
 
         self.owner_dm_channel_id: int | None = None
         self._initial_sync_done = False
@@ -148,6 +150,7 @@ class BotApp(commands.Bot):
             if self._heartbeat_task is not None:
                 self._heartbeat_task.cancel()
             await self.llm.close()
+            await self.vision.close()
             await self.db.close()
         except Exception:  # noqa: BLE001
             logger.exception("Error during shutdown")

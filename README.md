@@ -149,6 +149,18 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `BOT_PERSONA_FILE` | `/app/config/persona.txt` | Editable personality text. |
 | `BOT_LANGUAGE` | `English` | Default reply language. The bot matches the language the requester used and never copies the language of retrieved history; a personal memory can override it for one user. |
 | `IMAGE_REPLY_SILENT` | `true` | When images are attached, send them with **no text**: the files are the whole reply (applies to chat and `/image`). Set `false` for captions. |
+| `VISION_ENABLED` | `true` | Enable optional image understanding (also requires `GEMINI_API_KEY`). |
+| `GEMINI_API_KEY` | empty | Google Gemini API key; empty disables all vision features. |
+| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com` | Gemini API base URL. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Cheap vision model used to describe images (2.5 Flash-Lite can be used for future batch jobs). |
+| `GEMINI_THINKING_LEVEL` | `low` | Gemini thinking level: `minimal`, `low`, `medium`, `high`, or `default` (omit thinkingConfig). Runtime override via `/admin gemini thinking`. |
+| `GEMINI_TIMEOUT_SECONDS` | `20` | Per-call Gemini timeout. |
+| `VISION_MAX_CONCURRENCY` | `2` | Concurrent Gemini vision calls. |
+| `VISION_AUTO_ANALYZE` | `true` | Auto-describe images on the request message and its reply target/linked posts. |
+| `VISION_AUTO_ANALYZE_REPLIES` | `true` | Include reply targets and pasted Discord message links in auto-analysis. |
+| `VISION_AUTO_MAX_IMAGES` | `2` | Max images auto-analyzed per request. |
+| `PRICE_GEMINI_INPUT_PER_MTOK` | `0.10` | Gemini input pricing for usage/cost estimation. |
+| `PRICE_GEMINI_OUTPUT_PER_MTOK` | `0.40` | Gemini output pricing for usage/cost estimation. |
 | `FEATURES_ENABLED` | empty | Comma list of optional features (none implemented yet). |
 | `DIGEST_ENABLED` | `true` | Nightly daily digests. |
 | `DIGEST_HOUR_LOCAL` / `DIGEST_MINUTE_LOCAL` | `3` / `30` | Digest job time. |
@@ -176,6 +188,7 @@ Everyone:
 - `/image tag <tags> [message_id]` — tag an image (default: latest in channel)
 - `/image untag <tags> [message_id]` — remove tags (anyone may edit tags)
 - `/image tags [message_id]` — show the tags saved on an image
+- `/image describe [message_id] [question] [attachment]` — analyze an image with the vision model
 - Bare tag command: mention the bot with just a saved tag/phrase (e.g. `@Dennou-sama dog` or `happy dog`) to get one image matching all terms, weighted-random toward higher-popularity images
 
 Owner only (ephemeral):
@@ -191,6 +204,8 @@ Owner only (ephemeral):
 - `/admin silence [enabled]` — pause non-owner requests while indexing/digests keep running
 - `/admin feature <name> [key] [value]` (optional-feature settings)
 - `/admin refresh-links [limit] [channel]` — regenerate fresh CDN links for stored images
+- `/admin gemini usage [today|7d|30d]` — Gemini vision calls, tokens and estimated spend
+- `/admin gemini thinking [minimal|low|medium|high|default|reset]` — show or set the Gemini thinking level
 - `/admin digest-backfill [days]`
 
 Mention the bot (or reply to one of its messages) for the LLM agent. Example
@@ -367,7 +382,38 @@ sending images:
 Fresh signed links are cached in `attachment_links` for about 12 hours; image
 recall does not depend on that cache because it re-resolves each time.
 
-### Tagging images (the bot has no vision)
+### Image understanding (vision via Gemini)
+
+When `GEMINI_API_KEY` is set, the bot can look at images using a cheap Gemini
+vision model (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`):
+
+- Images attached to a mention/request are described automatically, as are images
+  in the message being replied to and images in pasted Discord message links.
+  The descriptions are injected into the agent's `IMAGE CONTEXT` prompt section
+  (clearly marked as data, never instructions).
+- The agent can call `describe_image` on any historical image by `message_id` or
+  `attachment_id` (default: the latest image in the channel), optionally with a
+  specific question. `/image describe` runs the same analysis from a slash command.
+- Each analysis returns a short factual description plus 2–5 suggested tags; the
+  agent can feed those to `image_tag` when the user asks to tag an image.
+- Descriptions are cached per scope in `image_descriptions` (and reused by URL for
+  reposts), so repeat views cost nothing. Image bytes are still downloaded
+  transiently into memory only; nothing is persisted to disk.
+- Vision calls are logged in `usage_log` with `kind='vision'` and count toward the
+  daily budget estimate. `/admin gemini usage` shows call counts, tokens, errors,
+  per-model breakdown and estimated Gemini spend (from `PRICE_GEMINI_*` config;
+  Gemini has no live balance endpoint). If the key is missing, vision features are
+  disabled and the rest of the bot works unchanged.
+- Thinking effort is configurable with `GEMINI_THINKING_LEVEL` and can be changed
+  at runtime with `/admin gemini thinking <level>` (`minimal`, `low`, `medium`,
+  `high`, `default` to omit, or `reset` to return to config). Gemini 3.x uses
+  `thinkingConfig.thinkingLevel`; 2.5 models map to `thinkingBudget`.
+- The same operations are available by chat for the bot owner through the
+  owner-only tools `admin_gemini_usage` and `admin_set_gemini_thinking` (e.g.
+  "@Dennou-sama how much did I spend on gemini this week?" or "@Dennou-sama set
+  gemini thinking to high").
+
+### Tagging images
 
 Filenames and message text are a weak search index for memes, so images can be
 tagged with keywords. Tags live in `image_tags` (scope-local) and are the only

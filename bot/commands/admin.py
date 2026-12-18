@@ -10,6 +10,7 @@ import discord
 from discord import app_commands
 
 from ..agent.tools.admin import admin_refresh_links as refresh_links_tool
+from ..config import GEMINI_THINKING_LEVELS
 from ..db import repo_settings, repo_usage
 from ..timeutil import get_zone, local_day_bounds, now_utc
 from .helpers import build_ctx, is_owner, scope_id_for
@@ -115,7 +116,8 @@ def setup(bot: Any) -> None:
         end = local_day_bounds(today + timedelta(days=1), tz)[0]
         rows = await repo_usage.usage_by_user(bot.db, start, end)
         totals = await repo_usage.totals_between(bot.db, start, end)
-        if not rows:
+        gemini = await repo_usage.kind_usage_between(bot.db, start, end, kind="vision")
+        if not rows and not gemini["calls"]:
             await interaction.response.send_message(
                 f"No usage in the last {period}.", ephemeral=True
             )
@@ -125,13 +127,15 @@ def setup(bot: Any) -> None:
             f"{row['requests']} req, {row['prompt_tokens']}+{row['completion_tokens']} tok, "
             f"${float(row['cost_usd']):.4f}"
             for row in rows[:20]
-        ]
+        ] or ["• No DeepSeek chat usage."]
+        summary = (
+            f"Usage ({period}): {totals['requests']} requests, "
+            f"${totals['cost_usd']:.4f} estimated total.\n"
+            f"Gemini vision: {gemini['calls']} calls, "
+            f"${gemini['cost_usd']:.4f} estimated.\n"
+        )
         await interaction.response.send_message(
-            (
-                f"Usage ({period}): {totals['requests']} requests, "
-                f"${totals['cost_usd']:.4f} estimated.\n" + "\n".join(lines)
-            )[:1900],
-            ephemeral=True,
+            (summary + "\n".join(lines))[:1900], ephemeral=True
         )
 
     @admin.command(name="balance", description="Check the live DeepSeek balance.")
@@ -219,6 +223,104 @@ def setup(bot: Any) -> None:
         )
 
     admin.add_command(tasks)
+
+    gemini = app_commands.Group(
+        name="gemini", description="Gemini vision spend and thinking level."
+    )
+
+    @gemini.command(name="usage", description="Spend and calls for Gemini vision.")
+    @OWNER_ONLY
+    @app_commands.describe(period="today, 7d or 30d.")
+    async def gemini_usage(interaction: discord.Interaction, period: str = "today") -> None:
+        if period not in {"today", "7d", "30d"}:
+            await interaction.response.send_message(
+                "period must be today, 7d or 30d.", ephemeral=True
+            )
+            return
+        start, end = _admin_period_bounds(bot.settings, period)
+        totals = await repo_usage.kind_usage_between(bot.db, start, end, kind="vision")
+        models = await repo_usage.usage_by_model_between(
+            bot.db, start, end, kind="vision"
+        )
+        lines = [
+            f"Gemini vision usage ({period}):",
+            f"• Calls: {totals['calls']} ({totals['errors']} error(s))",
+            f"• Tokens: {totals['prompt_tokens']} in + {totals['completion_tokens']} out",
+            f"• Estimated spend: ${totals['cost_usd']:.6f}",
+        ]
+        if models:
+            lines.append("By model:")
+            for row in models[:10]:
+                lines.append(
+                    f"• {row['model'] or 'unknown'}: {row['calls']} calls, "
+                    f"${float(row['cost_usd']):.6f}"
+                )
+        vision = getattr(bot, "vision", None)
+        if vision is not None and getattr(vision, "enabled", False):
+            info = await vision.thinking_level_info()
+            lines.append(
+                f"Thinking level: {info['level']} ({info['source']})"
+            )
+        else:
+            configured = getattr(bot.settings, "GEMINI_THINKING_LEVEL", "low")
+            lines.append(f"Vision disabled; configured thinking level: {configured}")
+        lines.append(
+            "Estimates use PRICE_GEMINI_* config; Gemini has no balance endpoint."
+        )
+        await interaction.response.send_message("\n".join(lines)[:1900], ephemeral=True)
+
+    @gemini.command(
+        name="thinking",
+        description="Show or set the Gemini thinking level (minimal/low/medium/high/default).",
+    )
+    @OWNER_ONLY
+    @app_commands.describe(
+        level="minimal, low, medium, high, default (omit thinkingConfig), or reset."
+    )
+    async def gemini_thinking(
+        interaction: discord.Interaction, level: str | None = None
+    ) -> None:
+        vision = getattr(bot, "vision", None)
+        configured = getattr(bot.settings, "GEMINI_THINKING_LEVEL", "low")
+        if level is None:
+            if vision is not None:
+                info = await vision.thinking_level_info()
+                text = (
+                    f"Gemini thinking level: **{info['level']}** ({info['source']}).\n"
+                    f"Config default: {info['config_default']}.\n"
+                )
+            else:
+                text = f"Gemini thinking level: **{configured}** (config).\n"
+            text += f"Valid: {', '.join(GEMINI_THINKING_LEVELS)}, or reset."
+            await interaction.response.send_message(text, ephemeral=True)
+            return
+        cleaned = level.strip().lower()
+        if cleaned in {"reset", "clear"}:
+            async with bot.db.atomic() as tx:
+                cleared = await repo_settings.clear_gemini_thinking_level(tx)
+            await interaction.response.send_message(
+                (
+                    f"Reset to config default ({configured})."
+                    if cleared
+                    else "No runtime override was set."
+                ),
+                ephemeral=True,
+            )
+            return
+        if cleaned not in GEMINI_THINKING_LEVELS:
+            await interaction.response.send_message(
+                f"Invalid level `{level}`. Valid: {', '.join(GEMINI_THINKING_LEVELS)}, "
+                "or reset.",
+                ephemeral=True,
+            )
+            return
+        async with bot.db.atomic() as tx:
+            await repo_settings.set_gemini_thinking_level(tx, cleaned)
+        await interaction.response.send_message(
+            f"Gemini thinking level set to **{cleaned}**.", ephemeral=True
+        )
+
+    admin.add_command(gemini)
 
     @admin.command(name="reload-persona", description="Reload config/persona.txt.")
     @OWNER_ONLY
@@ -397,3 +499,12 @@ def setup(bot: Any) -> None:
         await interaction.edit_original_response(content=content[:1900])
 
     bot.tree.add_command(admin)
+
+
+def _admin_period_bounds(settings: Any, period: str) -> tuple[str, str]:
+    tz = get_zone(settings.DEFAULT_TIMEZONE)
+    today = now_utc().astimezone(tz).date()
+    days = {"today": 0, "7d": 6, "30d": 29}[period]
+    start = local_day_bounds(today - timedelta(days=days), tz)[0]
+    end = local_day_bounds(today + timedelta(days=1), tz)[0]
+    return start, end

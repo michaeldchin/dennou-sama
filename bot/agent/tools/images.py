@@ -71,10 +71,11 @@ def register(registry: ToolRegistry) -> None:
         Tool(
             name="image_tag",
             description=(
-                "Attach searchable tags to an image so it can be found again later. You "
-                "cannot see images, so tags are how memes become searchable. Use when the "
-                "user says 'tag this', 'save this as X' or describes what an image is. "
-                "Defaults to the most recent image in the current channel."
+                "Attach searchable tags to an image so it can be found again later. "
+                "You cannot see images directly: call describe_image first to learn "
+                "what it shows, then tag it. Use when the user says 'tag this', 'save "
+                "this as X' or describes what an image is. Defaults to the most recent "
+                "image in the current channel."
             ),
             parameters=object_schema(
                 {

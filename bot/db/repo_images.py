@@ -8,6 +8,7 @@ those keywords. Popularity is derived from how often the same file was posted
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Protocol
 
@@ -97,6 +98,83 @@ async def tags_for_attachment(
         (scope_id, int(attachment_id)),
     )
     return [row["tag"] for row in rows]
+
+
+# -------------------------------------------------------------- descriptions
+async def cached_description(
+    db: Executor,
+    scope_id: str,
+    *,
+    attachment_id: int,
+    url: str | None = None,
+) -> Any | None:
+    """Return a cached vision description for an attachment (or its URL)."""
+    row = await db.fetchone(
+        """SELECT attachment_id, url, description, tags, model, created_at
+           FROM image_descriptions
+           WHERE scope_id = ? AND attachment_id = ?""",
+        (scope_id, int(attachment_id)),
+    )
+    if row is not None:
+        return row
+    if url:
+        return await db.fetchone(
+            """SELECT attachment_id, url, description, tags, model, created_at
+               FROM image_descriptions
+               WHERE scope_id = ? AND url = ?
+               ORDER BY created_at DESC LIMIT 1""",
+            (scope_id, url),
+        )
+    return None
+
+
+async def save_description(
+    ex: Executor,
+    *,
+    scope_id: str,
+    attachment_id: int,
+    url: str | None,
+    description: str,
+    tags: list[str] | None = None,
+    model: str | None = None,
+) -> None:
+    await ex.execute(
+        """INSERT INTO image_descriptions
+             (scope_id, attachment_id, url, description, tags, model, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(scope_id, attachment_id) DO UPDATE SET
+             url = excluded.url,
+             description = excluded.description,
+             tags = excluded.tags,
+             model = excluded.model,
+             created_at = excluded.created_at""",
+        (
+            scope_id,
+            int(attachment_id),
+            url,
+            description,
+            json.dumps(tags or []),
+            model,
+            now_iso(),
+        ),
+    )
+
+
+def description_tags(row: Any) -> list[str]:
+    """Parse the stored suggested tags for a cached description row."""
+    try:
+        raw = row["tags"]
+    except (KeyError, IndexError, TypeError):
+        return []
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return normalise_tags(str(raw))
+    if isinstance(parsed, list):
+        return [str(tag) for tag in parsed][:MAX_TAGS_PER_CALL]
+    return normalise_tags(str(parsed))
 
 
 async def tags_for_attachments(

@@ -23,6 +23,21 @@ logger = logging.getLogger(__name__)
 BOT_MENTION_TEMPLATE = r"<@!?{user_id}>"
 USER_MENTION_RE = re.compile(r"<@!?(\d+)>")
 CHANNEL_MENTION_RE = re.compile(r"<#(\d+)>")
+MESSAGE_LINK_RE = re.compile(
+    r"https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/channels/"
+    r"(?:\d+|@me)/(\d+)/(\d+)"
+)
+IMAGE_SUFFIXES = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".avif",
+    ".bmp",
+    ".heic",
+    ".heif",
+)
 MAX_REQUEST_CHARS = 4000
 SEND_TIMEOUT_SECONDS = 20.0
 _TIMEOUT_ERRORS = (TimeoutError, vars(asyncio)["TimeoutError"])
@@ -207,7 +222,10 @@ class InvocationHandler:
                 )
                 return
 
-        dynamic_system = await self._build_dynamic_system(ctx, message, is_dm=is_dm)
+        image_context = await self._collect_image_context(ctx, message)
+        dynamic_system = await self._build_dynamic_system(
+            ctx, message, is_dm=is_dm, image_context=image_context
+        )
         conversation = await self._build_conversation(ctx, message, is_dm=is_dm)
 
         busy_sent = False
@@ -269,7 +287,12 @@ class InvocationHandler:
 
     # ----------------------------------------------------------------- context
     async def _build_dynamic_system(
-        self, ctx: ToolContext, message: discord.Message, *, is_dm: bool
+        self,
+        ctx: ToolContext,
+        message: discord.Message,
+        *,
+        is_dm: bool,
+        image_context: list[dict[str, Any]] | None = None,
     ) -> str:
         roster = await repo_users.get_roster(self.bot.db, ctx.scope_id)
         channels = await repo_users.get_scope_channels(self.bot.db, ctx.scope_id)
@@ -304,7 +327,145 @@ class InvocationHandler:
             feature_snippets=self.bot.features.prompt_snippets(),
             server_persona=server_persona,
             response_preference=response_preference,
+            image_context=image_context,
         )
+
+    # ---------------------------------------------------------- image context
+    async def _collect_image_context(
+        self, ctx: ToolContext, message: discord.Message
+    ) -> list[dict[str, Any]]:
+        """Describe images attached to the request, its reply target and linked posts."""
+        vision = getattr(self.bot, "vision", None)
+        if vision is None or not getattr(vision, "enabled", False):
+            return []
+        settings = self.bot.settings
+        if not getattr(settings, "VISION_AUTO_ANALYZE", True):
+            return []
+        try:
+            limit = max(1, int(getattr(settings, "VISION_AUTO_MAX_IMAGES", 2) or 2))
+        except (TypeError, ValueError):
+            limit = 2
+
+        items: list[dict[str, Any]] = []
+        seen_attachments: set[int] = set()
+        seen_messages: set[int] = set()
+        own_id = int(getattr(message, "id", 0) or 0)
+        try:
+            await self._describe_message_images(
+                ctx,
+                vision,
+                own_id,
+                source="image attached to the request",
+                resolved=message,
+                report_message_id=own_id or None,
+                seen_attachments=seen_attachments,
+                limit=limit,
+                items=items,
+            )
+            if len(items) < limit and getattr(
+                settings, "VISION_AUTO_ANALYZE_REPLIES", True
+            ):
+                reference = getattr(message, "reference", None)
+                ref_id = getattr(reference, "message_id", None)
+                if ref_id is not None:
+                    await self._describe_message_images(
+                        ctx,
+                        vision,
+                        int(ref_id),
+                        source="image in the referenced message",
+                        resolved=getattr(reference, "resolved", None),
+                        report_message_id=int(ref_id),
+                        seen_attachments=seen_attachments,
+                        limit=limit,
+                        items=items,
+                    )
+                for match in MESSAGE_LINK_RE.finditer(
+                    getattr(message, "content", "") or ""
+                ):
+                    if len(items) >= limit:
+                        break
+                    linked_id = int(match.group(2))
+                    if linked_id in seen_messages:
+                        continue
+                    seen_messages.add(linked_id)
+                    await self._describe_message_images(
+                        ctx,
+                        vision,
+                        linked_id,
+                        source="image in the linked post",
+                        resolved=None,
+                        report_message_id=linked_id,
+                        seen_attachments=seen_attachments,
+                        limit=limit,
+                        items=items,
+                    )
+        except Exception:  # noqa: BLE001 - image context must not break replies
+            logger.exception("Could not build image context")
+        return items
+
+    async def _describe_message_images(
+        self,
+        ctx: ToolContext,
+        vision: Any,
+        target_message_id: int,
+        *,
+        source: str,
+        resolved: Any,
+        report_message_id: int | None,
+        seen_attachments: set[int],
+        limit: int,
+        items: list[dict[str, Any]],
+    ) -> None:
+        if len(items) >= limit:
+            return
+        for attachment in getattr(resolved, "attachments", None) or []:
+            if len(items) >= limit:
+                return
+            if not _is_image_attachment(attachment):
+                continue
+            attachment_id = int(getattr(attachment, "id", 0) or 0)
+            if attachment_id and attachment_id in seen_attachments:
+                continue
+            if attachment_id:
+                seen_attachments.add(attachment_id)
+            result = await vision.describe_live_attachment(
+                ctx, attachment, message_id=report_message_id
+            )
+            if result.get("ok"):
+                items.append(
+                    {
+                        "message_id": report_message_id,
+                        "attachment_id": attachment_id,
+                        "filename": getattr(attachment, "filename", None),
+                        "source": source,
+                        "description": result.get("description") or "",
+                        "tags": result.get("tags") or [],
+                    }
+                )
+        if len(items) >= limit or not target_message_id:
+            return
+        rows = await repo_messages.attachments_for_message(
+            ctx.db, ctx.scope_id, int(target_message_id), images_only=True
+        )
+        for row in rows:
+            if len(items) >= limit:
+                return
+            attachment_id = int(row["id"])
+            if attachment_id in seen_attachments:
+                continue
+            seen_attachments.add(attachment_id)
+            result = await vision.describe_row(ctx, row)
+            if result.get("ok"):
+                items.append(
+                    {
+                        "message_id": int(row["message_id"]),
+                        "attachment_id": attachment_id,
+                        "filename": row["filename"],
+                        "source": source,
+                        "description": result.get("description") or "",
+                        "tags": result.get("tags") or [],
+                    }
+                )
 
     async def _build_conversation(
         self, ctx: ToolContext, message: discord.Message, *, is_dm: bool
@@ -430,6 +591,14 @@ class InvocationHandler:
         if len(text) > MAX_REQUEST_CHARS:
             text = text[:MAX_REQUEST_CHARS] + " …[truncated]"
         return text
+
+
+def _is_image_attachment(attachment: Any) -> bool:
+    content_type = (getattr(attachment, "content_type", None) or "").lower()
+    if content_type.startswith("image/"):
+        return True
+    filename = str(getattr(attachment, "filename", None) or "").lower()
+    return filename.endswith(IMAGE_SUFFIXES)
 
 
 def _build_discord_files(ctx: Any) -> list[discord.File]:
