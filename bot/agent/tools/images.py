@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import re
 from typing import Any
 
 from ...db import repo_images, repo_messages
@@ -12,8 +13,34 @@ from .common import clamp_limit, to_utc_iso
 from .registry import Tool, ToolRegistry, integer, object_schema, string, string_array
 
 MAX_IMAGES_PER_REPLY = 3
-MAX_BARE_TAG_WORDS = 5
 SORT_MODES = {"relevance", "newest", "oldest", "random", "popular", "weighted"}
+
+_IMAGE_NOUNS = (
+    r"(?:image|images|picture|pictures|pic|pics|photo|photos|meme|memes|"
+    r"gif|gifs|screenshot|screenshots|snapshot|snapshots)"
+)
+_IMAGE_WORD_RE = re.compile(rf"\b{_IMAGE_NOUNS}\b", re.I)
+_PICTURE_VERB_RE = re.compile(
+    r"^(?:please\s+|pls\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+)?"
+    r"(?:post|share|send|drop|show(?:\s+me)?|give(?:\s+me)?|find(?:\s+me)?)\s+(.+)$",
+    re.I,
+)
+_IMAGE_CLAUSE_RE = re.compile(
+    rf"\b{_IMAGE_NOUNS}\b\s+(?:where|with|of|showing|that\s+shows?|that\s+has)\s+(.+)$",
+    re.I,
+)
+_STOPWORDS = {
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "of", "in", "on", "at", "to", "for", "from", "with", "and", "or",
+    "but", "that", "this", "these", "those", "it", "its", "me", "my",
+    "us", "our", "you", "your", "please", "pls", "can", "could", "would",
+    "will", "just", "where", "who", "which", "what", "shows", "showing",
+    "has", "have", "had", "there", "some", "any", "one", "another", "more",
+    "random", "post", "share", "send", "drop", "show", "find", "give",
+    "image", "images", "picture", "pictures", "pic", "pics", "photo", "photos",
+    "meme", "memes", "gif", "gifs", "screenshot", "screenshots", "snapshot",
+    "snapshots",
+}
 
 
 def register(registry: ToolRegistry) -> None:
@@ -23,14 +50,15 @@ def register(registry: ToolRegistry) -> None:
             description=(
                 "Find an image/meme/screenshot in this scope's history and attach the ACTUAL "
                 "image file(s) to your reply (Discord re-upload, not a link). Use this whenever "
-                "the user asks to see or recall an image. It searches by keywords, author, "
-                "channel, date, or a specific message id, refreshes expired CDN links, and "
-                "stages up to 3 images. For random/lucky-dip requests omit query and message_id "
-                "(or pass sort=random): it samples distinct images and avoids recent rolls. "
-                "After calling it, write no text at all: the images are the whole reply "
-                "and the server strips any text you add. Never print raw CDN URLs. Call "
-                "it at most ONCE per reply; pass count if the user asked for several "
-                "images."
+                "the user asks to see, recall, post, send or share an image, including short "
+                "commands like 'post <tag>' (e.g. 'post dog') and descriptions like 'share "
+                "that image where <details>'. It searches by keywords, tags, author, channel, "
+                "date, or a specific message id, refreshes expired CDN links, and stages up "
+                "to 3 images. For random/lucky-dip requests omit query and message_id (or "
+                "pass sort=random): it samples distinct images and avoids recent rolls. After "
+                "calling it, write no text at all: the images are the whole reply and the "
+                "server strips any text you add. Never print raw CDN URLs. Call it at most "
+                "ONCE per reply; pass count if the user asked for several images."
             ),
             parameters=object_schema(
                 {
@@ -116,37 +144,56 @@ def register(registry: ToolRegistry) -> None:
     )
 
 
-async def recall_bare_tag(ctx: Any, text: str) -> dict[str, Any] | None:
-    """If ``text`` is a bare tag/phrase matching saved tags, stage one image.
-
-    Returns ``None`` when the text does not look like a tag command or matches no
-    saved tag, so the caller can fall back to normal chat.
-    """
-    terms = bare_tag_terms(text)
-    if terms is None:
-        return None
-    matches = await repo_images.search_tagged(
-        ctx.db, ctx.scope_id, terms, limit=1, require_all=True
-    )
-    if not matches:
-        return None
-    return await recall_images(ctx, tags=terms, sort="weighted", count=1)
-
-
-def bare_tag_terms(text: str) -> list[str] | None:
-    """Return normalized terms if ``text`` looks like a bare tag command."""
-    cleaned = (text or "").strip()
-    if not cleaned or len(cleaned) > 80:
-        return None
-    words = cleaned.split()
-    if not (1 <= len(words) <= MAX_BARE_TAG_WORDS):
-        return None
-    if any(ch in cleaned for ch in "\n\r<>@`()[]{}:;"):
-        return None
-    terms = repo_images.normalise_tags(cleaned)
-    if not terms or len(terms) > MAX_BARE_TAG_WORDS:
-        return None
+def _clean_terms(text: str) -> list[str]:
+    terms: list[str] = []
+    seen: set[str] = set()
+    for raw in repo_images.normalise_tags(text):
+        for part in re.split(r"[-_]", raw):
+            term = part.strip().lower()
+            if not term or term in _STOPWORDS or term in seen:
+                continue
+            seen.add(term)
+            terms.append(term)
     return terms
+
+
+async def parse_picture_request(ctx: Any, text: str) -> dict[str, Any] | None:
+    """Parse an explicit picture request such as 'post dog' or 'share that image where ...'.
+
+    Returns keyword arguments for ``recall_images`` or ``None`` when the text does not
+    clearly ask for a picture. A bare tag like ``dog`` intentionally returns ``None``
+    so short messages do not auto-post images.
+    """
+    cleaned = " ".join((text or "").strip().split()).rstrip("!?.")
+    if not cleaned or len(cleaned) > 300:
+        return None
+    verb_match = _PICTURE_VERB_RE.match(cleaned)
+    if verb_match is None:
+        return None
+    rest = verb_match.group(1).strip()
+    if not rest:
+        return None
+
+    clause_match = _IMAGE_CLAUSE_RE.search(rest)
+    if clause_match:
+        clause = (clause_match.group(1) or "").strip().rstrip("!?.")
+        terms = _clean_terms(clause)
+        if terms:
+            return {"query": " ".join(terms)}
+        return {"sort": "random"}
+
+    terms = _clean_terms(rest)
+    if terms:
+        matches = await repo_images.search_tagged(
+            ctx.db, ctx.scope_id, terms, limit=1, require_all=True
+        )
+        if matches:
+            return {"tags": terms}
+    if _IMAGE_WORD_RE.search(cleaned):
+        if terms:
+            return {"query": " ".join(terms)}
+        return {"sort": "random"}
+    return None
 
 
 async def recall_image(
@@ -268,6 +315,8 @@ async def recall_images(
             "sort": sort_mode,
             "note": "Try different keywords or a specific message id, or say you could not find it.",
         }
+    if sort_mode == "relevance" and len(candidates) > count:
+        candidates = _relevance_sample(candidates, count)
 
     channel = await _resolve_fallback_channel(ctx)
     resolver = getattr(ctx.bot, "link_refresher", None)
@@ -385,7 +434,7 @@ async def _find_candidates(
     exclude_ids: set[int],
     tags: list[str] | None = None,
 ) -> list[Any]:
-    want = min(12, max(count * 3, count + 2))
+    want = min(25, max(count * 5, 12))
     excluded = set(exclude_ids or ())
 
     if message_id is not None:
@@ -559,6 +608,36 @@ def _filter_rows(
             continue
         keep.append(row)
     return keep
+
+
+def _row_tag_matches(row: Any) -> int:
+    try:
+        return max(0, int(row["tag_matches"] or 0))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0
+
+
+def _relevance_sample(rows: list[Any], count: int) -> list[Any]:
+    """Pick ``count`` rows weighted slightly toward more relevant candidates.
+
+    Candidates are ordered most-relevant first. Tagged visual matches also get a
+    small boost over pure message-text matches.
+    """
+    pool = list(rows)
+    picked: list[Any] = []
+    while pool and len(picked) < count:
+        n = len(pool)
+        weights: list[float] = []
+        for index, row in enumerate(pool):
+            rank = (n - 1 - index) / max(1, n - 1)
+            weight = 1.0 + 2.0 * rank
+            tag_matches = _row_tag_matches(row)
+            if tag_matches:
+                weight *= 1.0 + 0.25 * min(tag_matches, 4)
+            weights.append(weight)
+        chosen_index = random.choices(range(n), weights=weights, k=1)[0]
+        picked.append(pool.pop(chosen_index))
+    return picked
 
 
 def _weighted_sample(rows: list[Any], count: int) -> list[Any]:

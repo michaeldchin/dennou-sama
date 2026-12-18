@@ -165,6 +165,7 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `DIGEST_ENABLED` | `true` | Nightly daily digests. |
 | `DIGEST_HOUR_LOCAL` / `DIGEST_MINUTE_LOCAL` | `3` / `30` | Digest job time. |
 | `DIGEST_MAX_MESSAGES` | `300` | Messages per digest. |
+| `MISINTERPRET_CHANCE` | `0.005` | Chance (0..1) a request is deliberately misread for chaotic humor (0.5% default; set 0 to disable). |
 | `LOG_LEVEL` | `INFO` | Logging. |
 
 Owner overrides at runtime (stored in SQLite `kv_settings`) beat these defaults:
@@ -189,7 +190,7 @@ Everyone:
 - `/image untag <tags> [message_id]` — remove tags (anyone may edit tags)
 - `/image tags [message_id]` — show the tags saved on an image
 - `/image describe [message_id] [question] [attachment]` — analyze an image with the vision model
-- Bare tag command: mention the bot with just a saved tag/phrase (e.g. `@Dennou-sama dog` or `happy dog`) to get one image matching all terms, weighted-random toward higher-popularity images
+- Picture requests: use an action word, e.g. `@Dennou-sama post dog` or `post happy dog` (saved tags), `@Dennou-sama share that image where the cat is screaming` (description), or `/image find <query>`. Short bare tags alone (e.g. `@Dennou-sama dog`) no longer auto-post images.
 
 Owner only (ephemeral):
 
@@ -383,6 +384,10 @@ Fresh signed links are cached in `attachment_links` for about 12 hours; image
 recall does not depend on that cache because it re-resolves each time.
 
 ### Image understanding (vision via Gemini)
+
+The vision prompt focuses on visual content: text inside an image is mentioned only
+briefly when relevant, and suggested tags describe the visual subject/scene rather
+than just repeating words from the image.
 
 When `GEMINI_API_KEY` is set, the bot can look at images using a cheap Gemini
 vision model (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`):

@@ -120,6 +120,8 @@ class Settings(BaseSettings):
     DIGEST_MAX_MESSAGES: int = 300
 
     # Misc -------------------------------------------------------------------
+    # Chance (0..1) that a chat request is deliberately misinterpreted for fun.
+    MISINTERPRET_CHANCE: float = 0.005
     LOG_LEVEL: str = "INFO"
     HEARTBEAT_SECONDS: int = 60
     # Discord REST calls (typing, sends, fetches) time out after this many seconds.

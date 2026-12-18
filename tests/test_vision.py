@@ -139,6 +139,14 @@ async def test_gemini_client_builds_request_and_parses_response(settings):
     }
 
 
+def test_vision_prompt_deprioritizes_text():
+    from bot.vision import BASE_PROMPT
+
+    assert "Text inside the image is secondary" in BASE_PROMPT
+    assert "do not transcribe long text" in BASE_PROMPT
+    assert "avoid tags that only repeat text" in BASE_PROMPT
+
+
 def test_thinking_config_for_models():
     assert thinking_config_for("gemini-3.5-flash-lite", "low") == {
         "thinkingLevel": "low"

@@ -300,7 +300,7 @@ async def test_weighted_tag_recall_uses_popularity_weights(
 
 
 @pytest.mark.asyncio
-async def test_bare_tag_command_stages_one_image_and_requires_all_terms(
+async def test_picture_request_parser_requires_explicit_request(
     ctx, seed_message, monkeypatch
 ):
     async def fake_fetch(url, **kwargs):
@@ -317,20 +317,36 @@ async def test_bare_tag_command_stages_one_image_and_requires_all_terms(
     )
     await images_tool.image_tag(ctx, tags="happy, dog", message_id=1)
     await images_tool.image_tag(ctx, tags="happy", message_id=2)
-    ctx.bot = _fake_bot()
 
-    assert images_tool.bare_tag_terms("please send me the dog image now") is None
-    assert await images_tool.recall_bare_tag(ctx, "no-such-tag") is None
+    # A bare tag/phrase no longer triggers image sending.
+    assert await images_tool.parse_picture_request(ctx, "happy dog") is None
+    assert await images_tool.parse_picture_request(ctx, "dog") is None
 
-    result = await images_tool.recall_bare_tag(ctx, "happy dog")
-    assert result is not None
-    assert result["ok"] is True
-    assert len(result["attached"]) == 1
-    assert result["attached"][0]["attachment_id"] == 101
+    # "post <tags>" matches only when all tag terms exist.
+    assert await images_tool.parse_picture_request(ctx, "post happy dog") == {
+        "tags": ["happy", "dog"]
+    }
+    assert await images_tool.parse_picture_request(ctx, "post no-such-tag") is None
+
+    # "share that image where <details>" becomes a search query.
+    assert await images_tool.parse_picture_request(
+        ctx, "share that image where the dog is wearing a hat"
+    ) == {"query": "dog wearing hat"}
+    assert await images_tool.parse_picture_request(
+        ctx, "show me a picture of a cat"
+    ) == {"query": "cat"}
+
+    # Generic image requests with no useful terms ask for a random image.
+    assert await images_tool.parse_picture_request(ctx, "post a picture") == {
+        "sort": "random"
+    }
+    # Non-image "post" requests fall through to normal chat.
+    assert await images_tool.parse_picture_request(ctx, "post the meeting notes") is None
+    assert await images_tool.parse_picture_request(ctx, "send me a message") is None
 
 
 @pytest.mark.asyncio
-async def test_invocation_answers_bare_tag_with_image_reply(
+async def test_invocation_answers_explicit_picture_request_with_image_reply(
     ctx, settings, seed_message, monkeypatch
 ):
     from types import SimpleNamespace
@@ -353,7 +369,7 @@ async def test_invocation_answers_bare_tag_with_image_reply(
 
     class _Message:
         id = 999
-        content = "<@99> dog"
+        content = "<@99> post dog"
         mentions: list[Any] = []
         attachments: list[Any] = []
         reference = None
@@ -387,6 +403,135 @@ async def test_invocation_answers_bare_tag_with_image_reply(
     content, kwargs = message.replies[0]
     assert content is None
     assert len(kwargs["files"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_relevance_selection_is_random_with_relevance_weighting(
+    ctx, seed_message, monkeypatch
+):
+    async def fake_fetch(url, **kwargs):
+        return b"\x89PNG\r\n", "image/png"
+
+    monkeypatch.setattr(images_tool, "fetch_image_bytes", fake_fetch)
+    for message_id, att_id, filename in (
+        (1, 101, "one.png"),
+        (2, 102, "two.png"),
+        (3, 103, "three.png"),
+    ):
+        await _seed_image(
+            seed_message,
+            message_id=message_id,
+            att_id=att_id,
+            filename=filename,
+            url=f"https://cdn.discordapp.com/a/{filename}",
+            created_at=f"2026-03-0{message_id}T10:00:00+00:00",
+        )
+    await images_tool.image_tag(ctx, tags="dog, cute", message_id=1)
+    await images_tool.image_tag(ctx, tags="dog", message_id=2)
+    await images_tool.image_tag(ctx, tags="dog", message_id=3)
+
+    captured: dict[str, Any] = {}
+
+    def fake_choices(population, weights, k):
+        captured["weights"] = list(weights)
+        return [population[-1]]  # pick the least relevant candidate to prove it is random
+
+    monkeypatch.setattr(images_tool.random, "choices", fake_choices)
+    ctx.bot = _fake_bot()
+
+    result = await images_tool.recall_image(ctx, query="dog cute")
+
+    assert result["ok"] is True
+    assert len(captured["weights"]) >= 2
+    assert captured["weights"][0] > captured["weights"][-1]
+
+
+@pytest.mark.asyncio
+async def test_short_bare_tag_goes_to_chat_not_direct_image(
+    ctx, settings, seed_message, monkeypatch
+):
+    from bot.agent.prompts import PromptBuilder
+    from bot.agent.runner import RunResult
+    from bot.invocation import InvocationHandler
+
+    async def fake_fetch(url, **kwargs):
+        return b"\x89PNG\r\n", "image/png"
+
+    monkeypatch.setattr(images_tool, "fetch_image_bytes", fake_fetch)
+    await _seed_image(
+        seed_message, message_id=1, att_id=101, filename="dog.png",
+        url="https://cdn.discordapp.com/a/dog.png",
+    )
+    await images_tool.image_tag(ctx, tags="dog", message_id=1)
+
+    class _Gate:
+        async def check_guild_request(self, *, user_id):
+            return SimpleNamespace(allowed=True, reason="ok", message="")
+
+    class _AsyncNull:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _Channel:
+        id = 200
+
+        def typing(self):
+            return _AsyncNull()
+
+    class _Message:
+        id = 999
+        content = "<@99> dog"
+        mentions: list[Any] = []
+        attachments: list[Any] = []
+        reference = None
+
+        def __init__(self) -> None:
+            self.guild = SimpleNamespace(id=100, name="Test Server")
+            self.channel = _Channel()
+            self.author = SimpleNamespace(
+                id=2, name="bob", global_name="Bob", bot=False
+            )
+            self.replies: list[tuple[Any, dict[str, Any]]] = []
+
+        async def reply(self, content=None, **kwargs) -> None:
+            self.replies.append((content, kwargs))
+
+    class _Runner:
+        def __init__(self) -> None:
+            self.called = False
+
+        async def run(
+            self, ctx, *, dynamic_system, request_text, conversation, kind, busy_notifier
+        ):
+            self.called = True
+            return RunResult(text="Not sure what image you mean.")
+
+    runner = _Runner()
+    bot = SimpleNamespace(
+        settings=settings,
+        db=ctx.db,
+        user=SimpleNamespace(id=99),
+        gate=_Gate(),
+        link_refresher=_Resolver(),
+        get_channel=lambda _cid: SimpleNamespace(id=200),
+        fetch_channel=None,
+        features=SimpleNamespace(prompt_snippets=list),
+        prompts=PromptBuilder(settings),
+        runner=runner,
+    )
+    handler = InvocationHandler(bot)
+    message = _Message()
+
+    await handler._handle_inner(message, scope_id="g:100", is_dm=False)
+
+    assert runner.called is True
+    assert len(message.replies) == 1
+    content, kwargs = message.replies[0]
+    assert content == "Not sure what image you mean."
+    assert not kwargs.get("files")
 
 
 @pytest.mark.asyncio

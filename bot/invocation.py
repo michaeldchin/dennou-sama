@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import random
 import re
 import time
 import uuid
@@ -206,25 +207,35 @@ class InvocationHandler:
         )
 
         request_text = self._request_text(message)
-        tag_result = None
-        if not getattr(message, "attachments", None):
-            tag_result = await image_tools.recall_bare_tag(ctx, request_text)
-        if tag_result is not None and tag_result.get("ok"):
-            files = _build_discord_files(ctx)
-            if files:
-                await send_reply(message, "", files)
-                logger.info(
-                    "Answered bare image tag user=%s scope=%s tag=%r images=%d",
-                    message.author.id,
-                    scope_id,
-                    request_text,
-                    len(files),
-                )
-                return
+        misinterpret = _should_misinterpret(settings)
+        if not misinterpret and not getattr(message, "attachments", None):
+            picture_request = await image_tools.parse_picture_request(ctx, request_text)
+            if picture_request is not None:
+                try:
+                    tag_result = await image_tools.recall_images(ctx, **picture_request)
+                except Exception:  # noqa: BLE001 - fall back to normal chat
+                    logger.exception("Direct picture request failed")
+                    tag_result = None
+                if tag_result is not None and tag_result.get("ok"):
+                    files = _build_discord_files(ctx)
+                    if files:
+                        await send_reply(message, "", files)
+                        logger.info(
+                            "Answered picture request user=%s scope=%s request=%r images=%d",
+                            message.author.id,
+                            scope_id,
+                            request_text,
+                            len(files),
+                        )
+                        return
 
         image_context = await self._collect_image_context(ctx, message)
         dynamic_system = await self._build_dynamic_system(
-            ctx, message, is_dm=is_dm, image_context=image_context
+            ctx,
+            message,
+            is_dm=is_dm,
+            image_context=image_context,
+            misinterpret=misinterpret,
         )
         conversation = await self._build_conversation(ctx, message, is_dm=is_dm)
 
@@ -293,6 +304,7 @@ class InvocationHandler:
         *,
         is_dm: bool,
         image_context: list[dict[str, Any]] | None = None,
+        misinterpret: bool = False,
     ) -> str:
         roster = await repo_users.get_roster(self.bot.db, ctx.scope_id)
         channels = await repo_users.get_scope_channels(self.bot.db, ctx.scope_id)
@@ -328,6 +340,7 @@ class InvocationHandler:
             server_persona=server_persona,
             response_preference=response_preference,
             image_context=image_context,
+            misinterpret=misinterpret,
         )
 
     # ---------------------------------------------------------- image context
@@ -591,6 +604,17 @@ class InvocationHandler:
         if len(text) > MAX_REQUEST_CHARS:
             text = text[:MAX_REQUEST_CHARS] + " …[truncated]"
         return text
+
+
+def _should_misinterpret(settings: Any) -> bool:
+    """Roll for the configured chaotic-misinterpretation chance."""
+    try:
+        chance = float(getattr(settings, "MISINTERPRET_CHANCE", 0.005) or 0.0)
+    except (TypeError, ValueError):
+        chance = 0.005
+    if chance <= 0:
+        return False
+    return random.random() < min(chance, 1.0)
 
 
 def _is_image_attachment(attachment: Any) -> bool:

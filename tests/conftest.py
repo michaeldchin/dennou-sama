@@ -20,6 +20,7 @@ def settings() -> Settings:
         DEEPSEEK_API_KEY="test-key",
         DEFAULT_TIMEZONE="America/Chicago",
         DB_PATH=":memory:",
+        MISINTERPRET_CHANCE=0.0,
     )
 
 
