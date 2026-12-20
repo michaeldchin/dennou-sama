@@ -7,7 +7,12 @@ import re
 from typing import Any
 
 from ...db import repo_images, repo_messages
-from ...link_refresh import MAX_TOTAL_IMAGE_BYTES, fetch_image_bytes, safe_image_filename
+from ...link_refresh import (
+    MAX_TOTAL_IMAGE_BYTES,
+    fetch_image_bytes,
+    is_external_attachment_id,
+    safe_image_filename,
+)
 from ...timeutil import local_str
 from .common import clamp_limit, to_utc_iso
 from .registry import Tool, ToolRegistry, integer, object_schema, string, string_array
@@ -103,7 +108,8 @@ def register(registry: ToolRegistry) -> None:
                 "You cannot see images directly: call describe_image first to learn "
                 "what it shows, then tag it. Use when the user says 'tag this', 'save "
                 "this as X' or describes what an image is. Defaults to the most recent "
-                "image in the current channel."
+                "image in the current channel, including images from external links "
+                "or link-preview/embed media (not just uploaded attachments)."
             ),
             parameters=object_schema(
                 {
@@ -353,6 +359,7 @@ async def recall_images(
                 resolved,
                 expected_content_type=row["content_type"],
                 filename=row["filename"],
+                allow_external=is_external_attachment_id(row["id"]),
             )
         except Exception as exc:  # noqa: BLE001
             failures.append(_failure(row, str(exc)))

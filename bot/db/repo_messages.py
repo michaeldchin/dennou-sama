@@ -111,6 +111,18 @@ async def upsert_message(
                     att.get("url"),
                 ),
             )
+            fresh_url = att.get("fresh_url")
+            if fresh_url:
+                # External/embedded media may have a Discord proxy URL that is
+                # directly fetchable; cache it like a refreshed attachment link.
+                await tx.execute(
+                    """INSERT INTO attachment_links(attachment_id, fresh_url, refreshed_at)
+                       VALUES (?, ?, ?)
+                       ON CONFLICT(attachment_id) DO UPDATE SET
+                         fresh_url = excluded.fresh_url,
+                         refreshed_at = excluded.refreshed_at""",
+                    (att["id"], fresh_url, iso_utc(now_utc())),
+                )
 
     if replace_reactions:
         await tx.execute("DELETE FROM message_reactions WHERE message_id = ?", (message_id,))
@@ -193,6 +205,7 @@ async def attachments_to_refresh(
         "a.scope_id = ?",
         "m.scope_id = ?",
         "m.deleted = 0",
+        "a.id > 0",
         "a.url IS NOT NULL",
         "a.url != ''",
         "(al.refreshed_at IS NULL OR al.refreshed_at < ?)",

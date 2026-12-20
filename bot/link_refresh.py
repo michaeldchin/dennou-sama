@@ -14,13 +14,15 @@ written to disk or the database.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import re
+import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import discord
 import httpx
@@ -33,6 +35,8 @@ logger = logging.getLogger(__name__)
 FRESH_LINK_TTL_HOURS = 12
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_EXTERNAL_REDIRECTS = 3
+_EXTERNAL_PORTS = {None, 80, 443}
 
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp"}
 _IMAGE_EXT_FOR_TYPE = {
@@ -150,6 +154,17 @@ class LinkRefresher:
         Pass ``use_cache=False`` to force a fresh lookup/relink (used for random
         rerolls so a repeated request cannot reuse a stale signed URL).
         """
+        if is_external_attachment_id(row["id"]):
+            # External/embedded media has no Discord attachment to re-fetch.
+            url = (row["url"] or "").strip()
+            if not url.startswith(("http://", "https://")):
+                return None, "Attachment has no usable URL."
+            if use_cache:
+                cached = cached_fresh_url(row["fresh_url"], row["refreshed_at"])
+                if cached:
+                    return cached, None
+            return url, None
+
         fresh_url = await self._fresh_url_from_original(row)
         if fresh_url:
             return fresh_url, None
@@ -237,6 +252,67 @@ def _host_allowed(host: str | None) -> bool:
     return host.startswith("images-ext-") and host.endswith(".discordapp.net")
 
 
+def is_external_attachment_id(attachment_id: Any) -> bool:
+    """Synthetic external/embedded media rows use negative ids."""
+    try:
+        return int(attachment_id) < 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _is_public_address(value: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return not (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+async def _resolves_to_public_host(host: str, port: int) -> bool:
+    """SSRF guard: every resolved address for an external host must be public."""
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        if not _is_public_address(str(info[4][0])):
+            return False
+    return True
+
+
+async def _validate_fetch_url(url: str, *, allow_external: bool) -> None:
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise ValueError("Invalid media URL.") from exc
+    if (parts.scheme or "").lower() not in {"http", "https"} or not parts.hostname:
+        raise ValueError("Invalid media URL.")
+    host = parts.hostname.lower()
+    if _host_allowed(host):
+        return
+    if not allow_external:
+        raise ValueError("Refusing to download from a non-Discord host.")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("Invalid media URL port.") from exc
+    if port not in _EXTERNAL_PORTS:
+        raise ValueError("Refusing a non-web port for external media.")
+    default_port = 443 if parts.scheme.lower() == "https" else 80
+    if not await _resolves_to_public_host(host, port or default_port):
+        raise ValueError("Refusing to download from a non-public host.")
+
+
 def _has_image_extension(filename: str | None) -> bool:
     return bool(filename) and Path(filename).suffix.lower() in _IMAGE_EXTENSIONS
 
@@ -265,42 +341,51 @@ async def fetch_image_bytes(
     expected_content_type: str | None = None,
     filename: str | None = None,
     client: httpx.AsyncClient | None = None,
+    allow_external: bool = False,
 ) -> tuple[bytes, str]:
-    """Download an image from Discord's CDN, memory-only and size-capped.
+    """Download an image memory-only and size-capped.
 
-    Only Discord CDN hosts are allowed, including after redirects (SSRF guard).
+    Discord CDN hosts are always allowed. Other hosts are only fetched when
+    ``allow_external`` is set, and then only when they resolve to public
+    addresses over standard web ports (SSRF guard). Redirects are re-validated.
     """
-    host = (urlsplit(url).hostname or "").lower()
-    if not _host_allowed(host):
-        raise ValueError("Refusing to download from a non-Discord host.")
-
     owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=20.0, follow_redirects=True)
+    http = client or httpx.AsyncClient(timeout=20.0, follow_redirects=False)
+    current = url
+    chunks: list[bytes] = []
+    content_type = ""
     try:
-        async with http.stream("GET", url) as response:
-            response.raise_for_status()
-            final_host = (urlsplit(str(response.url)).hostname or "").lower()
-            if not _host_allowed(final_host):
-                raise ValueError("Refusing a redirect to a non-Discord host.")
-            content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
-            looks_image = content_type.startswith("image/")
-            if not looks_image and content_type in {"", "application/octet-stream", "binary/octet-stream"}:
-                looks_image = _has_image_extension(filename) or (expected_content_type or "").startswith("image/")
-            if not looks_image:
-                raise ValueError(
-                    f"Not an image (content-type {content_type or 'unknown'})."
-                )
-            chunks: list[bytes] = []
-            total = 0
-            async for chunk in response.aiter_bytes(65536):
-                total += len(chunk)
-                if total > max_bytes:
-                    raise ValueError("Image is too large.")
-                chunks.append(chunk)
+        for _ in range(MAX_EXTERNAL_REDIRECTS + 1):
+            await _validate_fetch_url(current, allow_external=allow_external)
+            async with http.stream("GET", current) as response:
+                if response.status_code in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise ValueError("Redirect without a location.")
+                    current = urljoin(current, location)
+                    continue
+                response.raise_for_status()
+                final_url = str(response.url)
+                if final_url != current:
+                    await _validate_fetch_url(final_url, allow_external=allow_external)
+                content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+                looks_image = content_type.startswith("image/")
+                if not looks_image and content_type in {"", "application/octet-stream", "binary/octet-stream"}:
+                    looks_image = _has_image_extension(filename) or (expected_content_type or "").startswith("image/")
+                if not looks_image:
+                    raise ValueError(
+                        f"Not an image (content-type {content_type or 'unknown'})."
+                    )
+                total = 0
+                async for chunk in response.aiter_bytes(65536):
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ValueError("Image is too large.")
+                    chunks.append(chunk)
+                if not chunks:
+                    raise ValueError("Empty image response.")
+                return b"".join(chunks), content_type or (expected_content_type or "")
+        raise ValueError("Too many redirects.")
     finally:
         if owns_client:
             await http.aclose()
-
-    if not chunks:
-        raise ValueError("Empty image response.")
-    return b"".join(chunks), content_type or (expected_content_type or "")

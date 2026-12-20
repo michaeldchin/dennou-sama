@@ -25,7 +25,7 @@ import httpx
 
 from .config import GEMINI_THINKING_LEVELS
 from .db import repo_images, repo_messages, repo_settings, repo_usage
-from .link_refresh import cached_fresh_url, fetch_image_bytes
+from .link_refresh import cached_fresh_url, fetch_image_bytes, is_external_attachment_id
 
 logger = logging.getLogger(__name__)
 
@@ -498,7 +498,7 @@ class VisionService:
             return {"error": "That image has no usable URL."}
 
         canonical = _canonical_url(url)
-        can_cache = int(attachment_id) > 0
+        can_cache = bool(attachment_id)
         if can_cache and not force and not question:
             cached = await repo_images.cached_description(
                 self.db, scope_id, attachment_id=attachment_id, url=canonical
@@ -520,6 +520,7 @@ class VisionService:
                 url,
                 expected_content_type=content_type,
                 filename=filename,
+                allow_external=is_external_attachment_id(attachment_id),
             )
         except Exception as exc:  # noqa: BLE001 - report a clean tool error
             logger.warning("Vision could not fetch image %s: %s", attachment_id, exc)

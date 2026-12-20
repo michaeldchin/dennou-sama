@@ -6,15 +6,214 @@ while ids are kept for anything that needs them.
 
 from __future__ import annotations
 
+import hashlib
 import re
+from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 
 import discord
 
 USER_MENTION_RE = re.compile(r"<@!?(\d+)>")
 CHANNEL_MENTION_RE = re.compile(r"<#(\d+)>")
 ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
+
+# External/embedded image media is stored as a synthetic attachment row so the
+# normal tag/recall/vision tools work on it without any special cases.
+_EXTERNAL_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
+_DISCORD_PROXY_PATH_RE = re.compile(r"^/external/[^/]+/(https?)/(.+)$", re.I)
+_URL_TRAILING_PUNCT = ".,;:!?)]}\"'"
+
+_IMAGE_CONTENT_TYPES = {
+    ".png": "image/png",
+    ".apng": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".bmp": "image/bmp",
+}
+
+_IMAGE_EXT_FOR_TYPE = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "image/avif": ".avif",
+    "image/bmp": ".bmp",
+}
+
+
+def _is_discord_media_host(host: str | None) -> bool:
+    host = (host or "").lower()
+    if host in {"cdn.discordapp.com", "media.discordapp.net"}:
+        return True
+    return host.startswith("images-ext-") and host.endswith(".discordapp.net")
+
+
+def _unwrap_discord_proxy(parts: Any) -> str | None:
+    """Decode ``images-ext-*.discordapp.net/external/<hash>/<url>`` back to its URL."""
+    host = (parts.hostname or "").lower()
+    if not (host.startswith("images-ext-") and host.endswith(".discordapp.net")):
+        return None
+    path = unquote(parts.path or "")
+    match = _DISCORD_PROXY_PATH_RE.match(path)
+    if match is None:
+        return None
+    return f"{match.group(1).lower()}://{match.group(2)}"
+
+
+def media_key(url: str | None) -> str | None:
+    """Stable identity for an image URL (proxy-unwrapped, query-free)."""
+    if not url:
+        return None
+    raw = url.strip()
+    if not raw.startswith(("http://", "https://")):
+        return None
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return None
+    inner = _unwrap_discord_proxy(parts)
+    if inner:
+        try:
+            parts = urlsplit(inner)
+        except ValueError:
+            return None
+    if (parts.scheme or "").lower() not in {"http", "https"} or not parts.hostname:
+        return None
+    return urlunsplit(
+        (parts.scheme.lower(), parts.netloc.lower(), parts.path or "", "", "")
+    )
+
+
+def _image_media_info(url: str, *, declared_image: bool = False) -> tuple[str, str] | None:
+    """Return (content_type, filename) when the URL points at an image.
+
+    ``declared_image`` trusts an embed's declared media even when the URL has no
+    image-looking extension (e.g. Twitter's ``?format=jpg`` URLs).
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    inner = _unwrap_discord_proxy(parts)
+    if inner:
+        try:
+            parts = urlsplit(inner)
+        except ValueError:
+            return None
+    if (parts.scheme or "").lower() not in {"http", "https"} or not parts.hostname:
+        return None
+    name = Path(unquote(parts.path or "")).name.strip()
+    content_type = _IMAGE_CONTENT_TYPES.get(Path(name).suffix.lower())
+    if content_type is None:
+        query = parse_qs(parts.query or "")
+        fmt = str((query.get("format") or [""])[0]).lower().lstrip(".")
+        if fmt:
+            content_type = _IMAGE_CONTENT_TYPES.get(f".{fmt}")
+            if content_type and name:
+                name = f"{Path(name).stem or 'image'}.{fmt}"
+    if content_type is None:
+        if not declared_image:
+            return None
+        content_type = "image/png"
+    if not name:
+        name = f"external{_IMAGE_EXT_FOR_TYPE.get(content_type, '.png')}"
+    elif not Path(name).suffix:
+        name = f"{name}{_IMAGE_EXT_FOR_TYPE.get(content_type, '.png')}"
+    return content_type, name
+
+
+def _persisted_media_url(url: str) -> str:
+    """Strip Discord's expiring signature params, but keep external query strings"""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if _is_discord_media_host(parts.hostname):
+        return strip_url_query(url) or url
+    return url.split("#", 1)[0]
+
+
+def external_attachment_id(message_id: int, key: str) -> int:
+    """Deterministic negative id for an external/embedded image attachment.
+
+    Real Discord attachment ids are positive snowflakes, so a negative id can
+    never collide. Determinism keeps tags attached across message re-ingest.
+    """
+    digest = hashlib.sha256(f"{int(message_id)}:{key}".encode()).digest()
+    value = int.from_bytes(digest[:8], "big") & ((1 << 63) - 1)
+    return -(value or 1)
+
+
+def _media_candidate(media: Any, *, declared_image: bool) -> dict[str, Any] | None:
+    direct = getattr(media, "url", None)
+    proxy = getattr(media, "proxy_url", None)
+    direct = direct if isinstance(direct, str) and direct.startswith(("http://", "https://")) else None
+    proxy = proxy if isinstance(proxy, str) and proxy.startswith(("http://", "https://")) else None
+    url = direct or proxy
+    if not url:
+        return None
+    info = _image_media_info(url, declared_image=declared_image)
+    if info is None and proxy and proxy != url:
+        info = _image_media_info(proxy, declared_image=declared_image)
+        if info is not None:
+            url = proxy
+    if info is None:
+        return None
+    content_type, filename = info
+    return {
+        "url": url,
+        "fresh_url": proxy if proxy and proxy != url else None,
+        "content_type": content_type,
+        "filename": filename,
+        "width": getattr(media, "width", None),
+        "height": getattr(media, "height", None),
+    }
+
+
+def _embed_media_candidates(embeds: list[Any]) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    for embed in embeds or []:
+        embed_type = str(getattr(embed, "type", "") or "").lower()
+        image = getattr(embed, "image", None)
+        thumbnail = getattr(embed, "thumbnail", None)
+        is_media_embed = embed_type in {"image", "gifv", "video"}
+        if image is not None:
+            candidate = _media_candidate(image, declared_image=True)
+            if candidate is not None:
+                candidates.append(candidate)
+        elif thumbnail is not None:
+            # A thumbnail alongside a primary image is usually an icon/logo;
+            # only treat it as media when it is the embed's only image.
+            candidate = _media_candidate(thumbnail, declared_image=is_media_embed)
+            if candidate is not None:
+                candidates.append(candidate)
+    return candidates
+
+
+def _content_media_candidates(message: Any) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    content = getattr(message, "content", "") or ""
+    for match in _EXTERNAL_URL_RE.finditer(content):
+        url = match.group(0).rstrip(_URL_TRAILING_PUNCT)
+        info = _image_media_info(url)
+        if info is None:
+            continue
+        content_type, filename = info
+        candidates.append(
+            {
+                "url": url,
+                "fresh_url": None,
+                "content_type": content_type,
+                "filename": filename,
+                "width": None,
+                "height": None,
+            }
+        )
+    return candidates
 
 
 def strip_url_query(url: str | None) -> str | None:
@@ -124,19 +323,45 @@ def collect_poll_text(poll: Any) -> str | None:
 
 def attachment_rows(message: discord.Message, scope_id: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
     for att in message.attachments:
+        row = {
+            "id": att.id,
+            "message_id": message.id,
+            "scope_id": scope_id,
+            "filename": att.filename,
+            "content_type": att.content_type,
+            "size_bytes": att.size,
+            "width": getattr(att, "width", None),
+            "height": getattr(att, "height", None),
+            "description": getattr(att, "description", None),
+            "url": strip_url_query(att.url),
+        }
+        rows.append(row)
+        key = media_key(row["url"])
+        if key:
+            seen_keys.add(key)
+
+    candidates = _embed_media_candidates(list(getattr(message, "embeds", None) or []))
+    candidates.extend(_content_media_candidates(message))
+    for candidate in candidates:
+        key = media_key(candidate["url"])
+        if not key or key in seen_keys:
+            continue
+        seen_keys.add(key)
         rows.append(
             {
-                "id": att.id,
+                "id": external_attachment_id(message.id, key),
                 "message_id": message.id,
                 "scope_id": scope_id,
-                "filename": att.filename,
-                "content_type": att.content_type,
-                "size_bytes": att.size,
-                "width": getattr(att, "width", None),
-                "height": getattr(att, "height", None),
-                "description": getattr(att, "description", None),
-                "url": strip_url_query(att.url),
+                "filename": candidate["filename"],
+                "content_type": candidate["content_type"],
+                "size_bytes": None,
+                "width": candidate.get("width"),
+                "height": candidate.get("height"),
+                "description": None,
+                "url": _persisted_media_url(candidate["url"]),
+                "fresh_url": candidate.get("fresh_url"),
             }
         )
     return rows
