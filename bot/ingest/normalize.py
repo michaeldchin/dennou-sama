@@ -44,6 +44,46 @@ _IMAGE_EXT_FOR_TYPE = {
     "image/bmp": ".bmp",
 }
 
+_VIDEO_CONTENT_TYPES = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".m4v": "video/x-m4v",
+    ".mkv": "video/x-matroska",
+}
+
+_VIDEO_EXT_FOR_TYPE = {
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "video/x-m4v": ".m4v",
+    "video/x-matroska": ".mkv",
+}
+
+# Pages that need site-specific extraction, not a direct file download.
+_NON_DIRECT_VIDEO_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "youtu.be",
+    "www.youtu.be",
+    "vimeo.com",
+    "www.vimeo.com",
+    "player.vimeo.com",
+    "tiktok.com",
+    "www.tiktok.com",
+    "vm.tiktok.com",
+    "twitter.com",
+    "www.twitter.com",
+    "mobile.twitter.com",
+    "x.com",
+    "www.x.com",
+    "instagram.com",
+    "www.instagram.com",
+    "facebook.com",
+    "www.facebook.com",
+}
+
 
 def _is_discord_media_host(host: str | None) -> bool:
     host = (host or "").lower()
@@ -126,6 +166,43 @@ def _image_media_info(url: str, *, declared_image: bool = False) -> tuple[str, s
     return content_type, name
 
 
+def _video_media_info(url: str, *, declared_video: bool = False) -> tuple[str, str] | None:
+    """Return (content_type, filename) when the URL points at a direct video file."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    inner = _unwrap_discord_proxy(parts)
+    if inner:
+        try:
+            parts = urlsplit(inner)
+        except ValueError:
+            return None
+    if (parts.scheme or "").lower() not in {"http", "https"} or not parts.hostname:
+        return None
+    name = Path(unquote(parts.path or "")).name.strip()
+    content_type = _VIDEO_CONTENT_TYPES.get(Path(name).suffix.lower())
+    if content_type is None:
+        query = parse_qs(parts.query or "")
+        fmt = str((query.get("format") or [""])[0]).lower().lstrip(".")
+        if fmt:
+            content_type = _VIDEO_CONTENT_TYPES.get(f".{fmt}")
+            if content_type and name:
+                name = f"{Path(name).stem or 'video'}.{fmt}"
+    if content_type is None:
+        if not declared_video:
+            return None
+        host = (parts.hostname or "").lower()
+        if host in _NON_DIRECT_VIDEO_HOSTS:
+            return None
+        content_type = "video/mp4"
+    if not name:
+        name = f"external{_VIDEO_EXT_FOR_TYPE.get(content_type, '.mp4')}"
+    elif not Path(name).suffix:
+        name = f"{name}{_VIDEO_EXT_FOR_TYPE.get(content_type, '.mp4')}"
+    return content_type, name
+
+
 def _persisted_media_url(url: str) -> str:
     """Strip Discord's expiring signature params, but keep external query strings"""
     try:
@@ -200,6 +277,66 @@ def _content_media_candidates(message: Any) -> list[dict[str, Any]]:
     for match in _EXTERNAL_URL_RE.finditer(content):
         url = match.group(0).rstrip(_URL_TRAILING_PUNCT)
         info = _image_media_info(url)
+        if info is None:
+            continue
+        content_type, filename = info
+        candidates.append(
+            {
+                "url": url,
+                "fresh_url": None,
+                "content_type": content_type,
+                "filename": filename,
+                "width": None,
+                "height": None,
+            }
+        )
+    return candidates
+
+
+def _video_candidate(media: Any) -> dict[str, Any] | None:
+    direct = getattr(media, "url", None)
+    proxy = getattr(media, "proxy_url", None)
+    direct = direct if isinstance(direct, str) and direct.startswith(("http://", "https://")) else None
+    proxy = proxy if isinstance(proxy, str) and proxy.startswith(("http://", "https://")) else None
+    url = direct or proxy
+    if not url:
+        return None
+    info = _video_media_info(url, declared_video=True)
+    if info is None and proxy and proxy != url:
+        info = _video_media_info(proxy, declared_video=True)
+        if info is not None:
+            url = proxy
+    if info is None:
+        return None
+    content_type, filename = info
+    return {
+        "url": url,
+        "fresh_url": proxy if proxy and proxy != url else None,
+        "content_type": content_type,
+        "filename": filename,
+        "width": getattr(media, "width", None),
+        "height": getattr(media, "height", None),
+    }
+
+
+def _embed_video_candidates(embeds: list[Any]) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    for embed in embeds or []:
+        video = getattr(embed, "video", None)
+        if video is None:
+            continue
+        candidate = _video_candidate(video)
+        if candidate is not None:
+            candidates.append(candidate)
+    return candidates
+
+
+def _content_video_candidates(message: Any) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    content = getattr(message, "content", "") or ""
+    for match in _EXTERNAL_URL_RE.finditer(content):
+        url = match.group(0).rstrip(_URL_TRAILING_PUNCT)
+        info = _video_media_info(url)
         if info is None:
             continue
         content_type, filename = info
@@ -342,8 +479,11 @@ def attachment_rows(message: discord.Message, scope_id: str) -> list[dict[str, A
         if key:
             seen_keys.add(key)
 
-    candidates = _embed_media_candidates(list(getattr(message, "embeds", None) or []))
+    embeds = list(getattr(message, "embeds", None) or [])
+    candidates = _embed_media_candidates(embeds)
     candidates.extend(_content_media_candidates(message))
+    candidates.extend(_embed_video_candidates(embeds))
+    candidates.extend(_content_video_candidates(message))
     for candidate in candidates:
         key = media_key(candidate["url"])
         if not key or key in seen_keys:

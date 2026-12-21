@@ -53,6 +53,7 @@ HELP_TEXT = """**What I can do**
 • Calendar: "add game night every Friday at 8pm", "what's on the calendar this week?".
 • Reminders: "remind me in 2 hours to take the pizza out", "remind @bob tomorrow at 9 about the game".
 • Images: "post dog", "share that image where the cat is screaming", "tag this image as funny", "describe this screenshot". Use an action word like post/share/send/show to fetch one.
+• Videos: "get the video from this tweet", "download this video" (from an embed or attachment), or pass a Twitter/X link.
 • General help: writing, code, math, brainstorming.
 
 **Tips**

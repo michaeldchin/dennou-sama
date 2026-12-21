@@ -112,7 +112,7 @@ async def test_send_reply_falls_back_to_text_when_upload_fails():
 
     assert len(message.channel.sent) == 1
     content, kwargs = message.channel.sent[0]
-    assert "Couldn't attach the image." in content
+    assert "Couldn't attach the file." in content
     assert kwargs["allowed_mentions"].everyone is False
 
 

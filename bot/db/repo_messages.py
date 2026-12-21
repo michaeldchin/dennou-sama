@@ -19,6 +19,13 @@ IMAGE_ATTACHMENT_SQL = (
     "LOWER(a.filename) LIKE '%.bmp')))"
 )
 
+VIDEO_ATTACHMENT_SQL = (
+    "(a.content_type LIKE 'video/%' OR (a.content_type IS NULL AND ("
+    "LOWER(a.filename) LIKE '%.mp4' OR LOWER(a.filename) LIKE '%.webm' OR "
+    "LOWER(a.filename) LIKE '%.mov' OR LOWER(a.filename) LIKE '%.m4v' OR "
+    "LOWER(a.filename) LIKE '%.mkv')))"
+)
+
 
 class Executor(Protocol):
     async def execute(self, sql: str, params: Any = ...) -> Any: ...
@@ -256,6 +263,55 @@ async def attachments_for_message(
             ORDER BY a.id ASC""",
         tuple(params),
     )
+
+
+async def video_attachments_for_message(
+    db: Executor, scope_id: str, message_id: int
+) -> list[Any]:
+    """Video attachments/embed videos on one message, with any cached fresh URL."""
+    return await db.fetchall(
+        f"""SELECT a.*, m.created_at, m.channel_id, m.author_display,
+                   al.fresh_url, al.refreshed_at
+            FROM attachments a
+            JOIN messages m ON m.id = a.message_id
+            LEFT JOIN attachment_links al ON al.attachment_id = a.id
+            WHERE a.scope_id = ? AND m.scope_id = ? AND a.message_id = ?
+              AND m.deleted = 0 AND a.url IS NOT NULL AND a.url != ''
+              AND {VIDEO_ATTACHMENT_SQL}
+            ORDER BY a.id ASC""",
+        (scope_id, scope_id, int(message_id)),
+    )
+
+
+async def latest_video_attachment(
+    db: Executor, scope_id: str, *, channel_id: int | None = None
+) -> Any | None:
+    """Most recent video attachment/embed video in a scope (optionally one channel)."""
+    conditions = [
+        "a.scope_id = ?",
+        "m.scope_id = ?",
+        "m.deleted = 0",
+        "m.is_bot_self = 0",
+        VIDEO_ATTACHMENT_SQL,
+        "a.url IS NOT NULL",
+        "a.url != ''",
+    ]
+    params: list[Any] = [scope_id, scope_id]
+    if channel_id:
+        conditions.append("m.channel_id = ?")
+        params.append(int(channel_id))
+    rows = await db.fetchall(
+        f"""SELECT a.*, m.created_at, m.channel_id, m.author_id, m.author_display,
+                   al.fresh_url, al.refreshed_at
+            FROM attachments a
+            JOIN messages m ON m.id = a.message_id
+            LEFT JOIN attachment_links al ON al.attachment_id = a.id
+            WHERE {' AND '.join(conditions)}
+            ORDER BY m.created_at DESC, a.id DESC
+            LIMIT 1""",
+        tuple(params),
+    )
+    return rows[0] if rows else None
 
 
 async def image_attachments(

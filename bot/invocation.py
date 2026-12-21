@@ -204,6 +204,7 @@ class InvocationHandler:
             username=message.author.name or "",
             bot=self.bot,
             request_id=uuid.uuid4().hex,
+            message_id=message.id,
         )
 
         request_text = self._request_text(message)
@@ -660,14 +661,14 @@ async def send_reply(
         await asyncio.wait_for(coro, timeout=SEND_TIMEOUT_SECONDS)
     except _TIMEOUT_ERRORS:
         logger.warning("Reply send timed out (files=%d)", len(files))
-        suffix = "\n(Couldn't attach the image.)" if files else ""
+        suffix = "\n(Couldn't attach the file.)" if files else ""
         await _send_text(
             message.channel,
             (formatted + suffix).strip() or "(Couldn't send that.)",
         )
     except discord.HTTPException:
         logger.exception("Reply failed (files=%d); falling back to text", len(files))
-        suffix = "\n(Couldn't attach the image.)" if files else ""
+        suffix = "\n(Couldn't attach the file.)" if files else ""
         await _send_text(
             message.channel,
             (formatted + suffix).strip() or "(Couldn't send that.)",

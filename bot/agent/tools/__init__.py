@@ -13,6 +13,7 @@ from . import (
     reminders,
     time,
     users,
+    videos,
     vision,
 )
 from .registry import Tool, ToolRegistry
@@ -22,6 +23,7 @@ def register_core_tools(registry: ToolRegistry) -> None:
     users.register(registry)
     history.register(registry)
     images.register(registry)
+    videos.register(registry)
     vision.register(registry)
     calendar.register(registry)
     reminders.register(registry)

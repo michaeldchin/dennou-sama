@@ -25,6 +25,10 @@ digests, and cost controls.
 - **Image recall**: "show me that funny dog meme from 2025" — the bot finds the
   image, refreshes Discord's expired CDN link, downloads it transiently, and
   re-uploads the actual image as an attachment to its reply.
+- **Video extraction**: "get the video from this tweet" — the bot inspects the
+  request/reply message's attachments and embeds, resolves Twitter/X links to
+  direct video URLs via fxtwitter/vxtwitter, downloads the video transiently,
+  and re-uploads it as an attachment to its reply.
 - **Identity resolution**: usernames, display names, nicknames, past nicknames,
   and manual aliases (real first names) across the whole roster.
 - **Assistant features**: shared calendar (with RRULE recurrence), reminders,
@@ -382,6 +386,24 @@ sending images:
 
 Fresh signed links are cached in `attachment_links` for about 12 hours; image
 recall does not depend on that cache because it re-resolves each time.
+
+### Extracting videos
+
+Discord renders many videos as embeds rather than attachments (Tenor/Giphy
+GIFs, Twitter/X posts, direct video links). Embed video URLs are captured at
+ingest alongside image links. In chat the agent can call `extract_video` to:
+
+1. inspect the current request message, a reply target, or an explicit
+   `message_id` for video attachments, embed `video` media, and direct video
+   links,
+2. resolve Twitter/X and fxtwitter/vxtwitter post links to direct video files
+   via the FxTwitter API v2 (with vxtwitter fallback),
+3. download the video transiently into memory (9 MB/video, 20 MB/reply, max 2
+   videos) and attach it to its reply.
+
+Videos larger than the cap or embeds without a direct media file (for example
+YouTube pages) return an error instead of a raw URL. No video bytes are written
+to the database or disk.
 
 ### Image understanding (vision via Gemini)
 

@@ -30,6 +30,8 @@ class ToolContext:
     username: str
     bot: Any = None
     request_id: str | None = None
+    # Discord message id of the request that triggered this run, when known.
+    message_id: int | None = None
     # Files staged by tools (filename, bytes); sent with the final reply.
     pending_files: list[tuple[str, bytes]] = field(default_factory=list)
 

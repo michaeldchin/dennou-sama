@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 FRESH_LINK_TTL_HOURS = 12
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_VIDEO_BYTES = 9 * 1024 * 1024
+MAX_TOTAL_VIDEO_BYTES = 20 * 1024 * 1024
 MAX_EXTERNAL_REDIRECTS = 3
 _EXTERNAL_PORTS = {None, 80, 443}
 
@@ -48,6 +50,14 @@ _IMAGE_EXT_FOR_TYPE = {
     "image/webp": ".webp",
     "image/avif": ".avif",
     "image/bmp": ".bmp",
+}
+_VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v", ".mkv"}
+_VIDEO_EXT_FOR_TYPE = {
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "video/x-m4v": ".m4v",
+    "video/x-matroska": ".mkv",
 }
 
 ProgressCallback = Callable[[int, int, "RefreshOutcome"], Awaitable[None]]
@@ -332,6 +342,91 @@ def safe_image_filename(filename: str | None, content_type: str | None) -> str:
     if Path(base).suffix.lower() not in _IMAGE_EXTENSIONS:
         base = f"{Path(base).stem or 'image'}{_IMAGE_EXT_FOR_TYPE.get((content_type or '').lower(), '.png')}"
     return base
+
+
+def _has_video_extension(filename: str | None) -> bool:
+    return bool(filename) and Path(filename).suffix.lower() in _VIDEO_EXTENSIONS
+
+
+def looks_like_video(content_type: str | None, filename: str | None) -> bool:
+    """True when the content type or filename indicates a video attachment."""
+    ct = (content_type or "").split(";")[0].strip().lower()
+    if ct.startswith("video/") or ct in {"application/mp4", "application/ogg"}:
+        return True
+    return _has_video_extension(filename)
+
+
+def safe_video_filename(filename: str | None, content_type: str | None) -> str:
+    """Produce a safe, video-like filename for re-uploading an attachment."""
+    base = Path(filename or "").name.strip()
+    base = re.sub(r"[^A-Za-z0-9._ -]", "_", base)[:100].strip(" .") or "video"
+    ct = (content_type or "").split(";")[0].strip().lower()
+    if Path(base).suffix.lower() not in _VIDEO_EXTENSIONS:
+        base = f"{Path(base).stem or 'video'}{_VIDEO_EXT_FOR_TYPE.get(ct, '.mp4')}"
+    return base
+
+
+async def fetch_video_bytes(
+    url: str,
+    *,
+    max_bytes: int = MAX_VIDEO_BYTES,
+    expected_content_type: str | None = None,
+    filename: str | None = None,
+    client: httpx.AsyncClient | None = None,
+    allow_external: bool = False,
+) -> tuple[bytes, str]:
+    """Download a video memory-only and size-capped.
+
+    Uses the same SSRF guard and redirect validation as :func:`fetch_image_bytes`,
+    but accepts only video content types.
+    """
+    owns_client = client is None
+    http = client or httpx.AsyncClient(timeout=20.0, follow_redirects=False)
+    current = url
+    chunks: list[bytes] = []
+    content_type = ""
+    try:
+        for _ in range(MAX_EXTERNAL_REDIRECTS + 1):
+            await _validate_fetch_url(current, allow_external=allow_external)
+            async with http.stream("GET", current) as response:
+                if response.status_code in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise ValueError("Redirect without a location.")
+                    current = urljoin(current, location)
+                    continue
+                response.raise_for_status()
+                final_url = str(response.url)
+                if final_url != current:
+                    await _validate_fetch_url(final_url, allow_external=allow_external)
+                content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+                looks_video = content_type.startswith("video/") or content_type in {
+                    "application/mp4",
+                    "application/ogg",
+                }
+                if not looks_video and content_type in {
+                    "",
+                    "application/octet-stream",
+                    "binary/octet-stream",
+                }:
+                    looks_video = _has_video_extension(filename) or (expected_content_type or "").lower().startswith("video/")
+                if not looks_video:
+                    raise ValueError(
+                        f"Not a video (content-type {content_type or 'unknown'})."
+                    )
+                total = 0
+                async for chunk in response.aiter_bytes(65536):
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ValueError("Video is too large.")
+                    chunks.append(chunk)
+                if not chunks:
+                    raise ValueError("Empty video response.")
+                return b"".join(chunks), content_type or (expected_content_type or "")
+        raise ValueError("Too many redirects.")
+    finally:
+        if owns_client:
+            await http.aclose()
 
 
 async def fetch_image_bytes(
