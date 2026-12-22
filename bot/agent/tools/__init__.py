@@ -7,6 +7,7 @@ from . import (
     calendar,
     digests,
     history,
+    image_gen,
     images,
     memory,
     preferences,
@@ -23,6 +24,7 @@ def register_core_tools(registry: ToolRegistry) -> None:
     users.register(registry)
     history.register(registry)
     images.register(registry)
+    image_gen.register(registry)
     videos.register(registry)
     vision.register(registry)
     calendar.register(registry)

@@ -53,6 +53,7 @@ HELP_TEXT = """**What I can do**
 • Calendar: "add game night every Friday at 8pm", "what's on the calendar this week?".
 • Reminders: "remind me in 2 hours to take the pizza out", "remind @bob tomorrow at 9 about the game".
 • Images: "post dog", "share that image where the cat is screaming", "tag this image as funny", "describe this screenshot". Use an action word like post/share/send/show to fetch one.
+• Image generation: "generate an image of a neon cyberpunk cat", or attach/reply to an image and say "make this look like a watercolor painting".
 • Videos: "get the video from this tweet", "download this video" (from an embed or attachment), or pass a Twitter/X link.
 • General help: writing, code, math, brainstorming.
 
@@ -384,6 +385,7 @@ def setup(bot: Any) -> None:
         info = await bot.gate.usage_today(interaction.user.id)
         await interaction.response.send_message(
             f"Requests today: **{info['requests']}** / {info['limit']}\n"
+            f"Images generated today: **{info['images']}** / {info['image_limit']}\n"
             f"Daily non-owner budget: ${info['daily_budget_usd']:.2f} "
             f"(spent ${info['non_owner_spend_usd']:.2f})\n"
             f"Owner: {'yes — limits do not apply' if info['is_owner'] else 'no'}",

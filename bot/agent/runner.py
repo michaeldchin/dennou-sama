@@ -209,8 +209,11 @@ class AgentRunner:
         except (json.JSONDecodeError, ValueError):
             return _json({"error": "Invalid tool arguments (expected a JSON object)."})
 
+        configured_timeout = getattr(self.settings, "LLM_TOOL_TIMEOUT_SECONDS", 30.0) or 0.0
         tool_timeout = float(
-            getattr(self.settings, "LLM_TOOL_TIMEOUT_SECONDS", 30.0) or 0.0
+            tool.timeout_seconds
+            if getattr(tool, "timeout_seconds", None) is not None
+            else configured_timeout
         )
         try:
             if tool_timeout > 0:

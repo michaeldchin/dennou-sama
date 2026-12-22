@@ -23,6 +23,8 @@ from .db import Database
 from .digest import DigestService
 from .features import FeatureManager
 from .gate import Gate
+from .gemini_alerts import GeminiSpendMonitor
+from .image_gen import ImageGenerationService
 from .image_history import RecentImageHistory
 from .ingest.backfill import BackfillWorker
 from .invocation import InvocationHandler
@@ -72,6 +74,8 @@ class BotApp(commands.Bot):
         self.link_refresher = LinkRefresher(self)
         self.image_history = RecentImageHistory()
         self.vision = VisionService(settings, self.db)
+        self.image_gen = ImageGenerationService(settings, self.db)
+        self.gemini_spend = GeminiSpendMonitor(self)
 
         self.owner_dm_channel_id: int | None = None
         self._initial_sync_done = False
@@ -151,6 +155,7 @@ class BotApp(commands.Bot):
                 self._heartbeat_task.cancel()
             await self.llm.close()
             await self.vision.close()
+            await self.image_gen.close()
             await self.db.close()
         except Exception:  # noqa: BLE001
             logger.exception("Error during shutdown")

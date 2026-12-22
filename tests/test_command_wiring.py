@@ -126,8 +126,15 @@ async def test_refresh_links_command_registered(settings, tmp_path):
         assert preference is not None
         assert {command.name for command in preference.commands} == {"set", "show", "clear"}
         gemini = next(command for command in admin.commands if command.name == "gemini")
-        assert {command.name for command in gemini.commands} == {"usage", "thinking"}
+        assert {command.name for command in gemini.commands} == {
+            "usage",
+            "thinking",
+            "image-thinking",
+        }
         assert app.registry.get("admin_gemini_usage") is not None
         assert app.registry.get("admin_set_gemini_thinking") is not None
+        assert app.registry.get("admin_set_gemini_image_thinking") is not None
+        assert app.registry.get("generate_image") is not None
+        assert app.registry.get("extract_video") is not None
     finally:
         await app.close()

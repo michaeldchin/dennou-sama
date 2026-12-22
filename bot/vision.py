@@ -25,6 +25,7 @@ import httpx
 
 from .config import GEMINI_THINKING_LEVELS
 from .db import repo_images, repo_messages, repo_settings, repo_usage
+from .gemini_alerts import check_gemini_spend_for_ctx
 from .link_refresh import cached_fresh_url, fetch_image_bytes, is_external_attachment_id
 
 logger = logging.getLogger(__name__)
@@ -436,7 +437,7 @@ class VisionService:
                 "error": "Could not resolve a fresh link for that image.",
                 "attachment_id": int(_row_value(row, "id", 0) or 0),
             }
-        return await self.describe_url(
+        result = await self.describe_url(
             scope_id=ctx.scope_id,
             user_id=ctx.requester_id,
             attachment_id=int(_row_value(row, "id", 0) or 0),
@@ -448,6 +449,9 @@ class VisionService:
             force=force,
             request_id=getattr(ctx, "request_id", None),
         )
+        if result.get("ok") and not result.get("cached"):
+            await check_gemini_spend_for_ctx(ctx)
+        return result
 
     async def describe_live_attachment(
         self,
@@ -459,7 +463,7 @@ class VisionService:
         force: bool = False,
     ) -> dict[str, Any]:
         """Describe a live discord.py attachment (already has a fresh URL)."""
-        return await self.describe_url(
+        result = await self.describe_url(
             scope_id=ctx.scope_id,
             user_id=ctx.requester_id,
             attachment_id=int(getattr(attachment, "id", 0) or 0),
@@ -471,6 +475,9 @@ class VisionService:
             force=force,
             request_id=getattr(ctx, "request_id", None),
         )
+        if result.get("ok") and not result.get("cached"):
+            await check_gemini_spend_for_ctx(ctx)
+        return result
 
     # -------------------------------------------------------------- describe
     async def describe_url(

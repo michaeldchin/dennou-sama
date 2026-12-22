@@ -56,6 +56,46 @@ async def count_requests_between(
     return int(value or 0)
 
 
+async def count_kind_between(
+    ex: Executor,
+    user_id: int,
+    start_iso: str,
+    end_iso: str,
+    *,
+    kind: str,
+    successful_only: bool = True,
+) -> int:
+    """Count usage rows of one kind for a user in a window (e.g. image_gen)."""
+    sql = (
+        "SELECT COUNT(*) FROM usage_log "
+        "WHERE user_id = ? AND kind = ? AND ts >= ? AND ts < ?"
+    )
+    if successful_only:
+        sql += " AND (error IS NULL OR error = '')"
+    value = await ex.scalar(sql, (user_id, kind, start_iso, end_iso))
+    return int(value or 0)
+
+
+async def sum_cost_for_kinds_between(
+    ex: Executor,
+    start_iso: str,
+    end_iso: str,
+    *,
+    kinds: tuple[str, ...] | list[str],
+) -> float:
+    """Estimated cost in a window restricted to specific usage kinds."""
+    kinds_list = [str(kind) for kind in kinds if kind]
+    if not kinds_list:
+        return 0.0
+    placeholders = ",".join("?" for _ in kinds_list)
+    value = await ex.scalar(
+        f"""SELECT COALESCE(SUM(est_cost_usd), 0) FROM usage_log
+            WHERE ts >= ? AND ts < ? AND kind IN ({placeholders})""",
+        (start_iso, end_iso, *kinds_list),
+    )
+    return float(value or 0.0)
+
+
 async def sum_cost_between(
     ex: Executor, start_iso: str, end_iso: str, exclude_user_id: int | None = None
 ) -> float:

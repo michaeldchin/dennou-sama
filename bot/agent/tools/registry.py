@@ -14,6 +14,8 @@ class Tool:
     parameters: dict[str, Any]
     handler: Callable[..., Awaitable[Any]]
     owner_only: bool = False
+    # Optional per-tool timeout override (seconds). None uses LLM_TOOL_TIMEOUT_SECONDS.
+    timeout_seconds: float | None = None
 
     def schema(self) -> dict[str, Any]:
         return {

@@ -142,7 +142,7 @@ class InvocationHandler:
             return
         self.bot.begin_interactive()
         request_timeout = float(
-            getattr(self.bot.settings, "LLM_REQUEST_TIMEOUT_SECONDS", 90.0) or 90.0
+            getattr(self.bot.settings, "LLM_REQUEST_TIMEOUT_SECONDS", 180.0) or 180.0
         )
         try:
             try:
@@ -205,9 +205,20 @@ class InvocationHandler:
             bot=self.bot,
             request_id=uuid.uuid4().hex,
             message_id=message.id,
+            reply_to_message_id=getattr(
+                getattr(message, "reference", None), "message_id", None
+            ),
         )
 
         request_text = self._request_text(message)
+        ctx.request_text = request_text
+        spend_monitor = getattr(self.bot, "gemini_spend", None)
+        if spend_monitor is not None:
+            await spend_monitor.check(
+                channel=message.channel,
+                channel_id=ctx.channel_id,
+                scope_id=ctx.scope_id,
+            )
         misinterpret = _should_misinterpret(settings)
         if not misinterpret and not getattr(message, "attachments", None):
             picture_request = await image_tools.parse_picture_request(ctx, request_text)

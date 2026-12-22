@@ -107,6 +107,28 @@ async def clear_gemini_thinking_level(ex: Executor) -> bool:
     return True
 
 
+GEMINI_IMAGE_THINKING_LEVEL_KEY = "gemini_image_thinking_level"
+
+
+async def get_gemini_image_thinking_level(ex: Executor) -> str | None:
+    value = await kv_get(ex, GEMINI_IMAGE_THINKING_LEVEL_KEY)
+    if value is None:
+        return None
+    cleaned = str(value).strip().lower()
+    return cleaned or None
+
+
+async def set_gemini_image_thinking_level(ex: Executor, level: str) -> None:
+    await kv_set(ex, GEMINI_IMAGE_THINKING_LEVEL_KEY, level)
+
+
+async def clear_gemini_image_thinking_level(ex: Executor) -> bool:
+    if await get_gemini_image_thinking_level(ex) is None:
+        return False
+    await kv_delete(ex, GEMINI_IMAGE_THINKING_LEVEL_KEY)
+    return True
+
+
 # --------------------------------------------------------------- silence mode
 async def is_silenced(ex: Executor) -> bool:
     """True when the owner has globally paused non-owner requests."""

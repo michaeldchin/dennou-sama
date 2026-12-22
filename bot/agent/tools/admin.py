@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import discord
 from apscheduler.triggers.cron import CronTrigger
 
-from ...config import GEMINI_THINKING_LEVELS
+from ...config import GEMINI_IMAGE_THINKING_LEVELS, GEMINI_THINKING_LEVELS
 from ...db import repo_messages, repo_settings, repo_usage, repo_users
 from ...timeutil import get_zone, local_day_bounds
 from .common import clamp_limit
@@ -102,6 +102,24 @@ def register(registry: ToolRegistry) -> None:
             required=["level"],
         ),
         handler=admin_set_gemini_thinking, owner_only=True,
+    ))
+    registry.register(Tool(
+        name="admin_set_gemini_image_thinking",
+        description=(
+            "Owner-only: show or set the Gemini image-generation thinking level. "
+            "This is independent of the vision reading level. Use level='reset' to "
+            "clear the runtime override and fall back to config."
+        ),
+        parameters=object_schema(
+            {
+                "level": string(
+                    "Image-generation thinking level, or 'reset' to clear the override.",
+                    enum=[*GEMINI_IMAGE_THINKING_LEVELS, "reset"],
+                )
+            },
+            required=["level"],
+        ),
+        handler=admin_set_gemini_image_thinking, owner_only=True,
     ))
     registry.register(Tool(
         name="admin_get_balance",
@@ -305,6 +323,12 @@ async def admin_usage_report(ctx: Any, period: str) -> dict[str, Any]:
     gemini_models = await repo_usage.usage_by_model_between(
         ctx.db, start_iso, end_iso, kind="vision"
     )
+    image_totals = await repo_usage.kind_usage_between(
+        ctx.db, start_iso, end_iso, kind="image_gen"
+    )
+    image_models = await repo_usage.usage_by_model_between(
+        ctx.db, start_iso, end_iso, kind="image_gen"
+    )
     return {
         "period": period,
         "from": start_iso,
@@ -341,12 +365,30 @@ async def admin_usage_report(ctx: Any, period: str) -> dict[str, Any]:
                 for row in gemini_models
             ],
         },
+        "gemini_image_generation": {
+            "calls": image_totals["calls"],
+            "errors": image_totals["errors"],
+            "prompt_tokens": image_totals["prompt_tokens"],
+            "completion_tokens": image_totals["completion_tokens"],
+            "est_cost_usd": round(image_totals["cost_usd"], 6),
+            "models": [
+                {
+                    "model": row["model"],
+                    "calls": row["calls"],
+                    "errors": row["errors"],
+                    "prompt_tokens": row["prompt_tokens"],
+                    "completion_tokens": row["completion_tokens"],
+                    "est_cost_usd": round(float(row["cost_usd"]), 6),
+                }
+                for row in image_models
+            ],
+        },
         "note": "Costs are estimates from configured DeepSeek and Gemini prices.",
     }
 
 
 async def admin_gemini_usage(ctx: Any, period: str = "today") -> dict[str, Any]:
-    """Gemini vision spend/call report for the owner."""
+    """Gemini vision/image-generation spend/call report for the owner."""
     if period not in PERIODS:
         return {"error": "period must be today, 7d or 30d."}
     start_iso, end_iso = _period_bounds(ctx, period)
@@ -356,12 +398,26 @@ async def admin_gemini_usage(ctx: Any, period: str = "today") -> dict[str, Any]:
     models = await repo_usage.usage_by_model_between(
         ctx.db, start_iso, end_iso, kind="vision"
     )
+    image_totals = await repo_usage.kind_usage_between(
+        ctx.db, start_iso, end_iso, kind="image_gen"
+    )
+    image_models = await repo_usage.usage_by_model_between(
+        ctx.db, start_iso, end_iso, kind="image_gen"
+    )
     vision = getattr(ctx.bot, "vision", None)
     if vision is not None and getattr(vision, "enabled", False):
         thinking = await vision.thinking_level_info()
     else:
         thinking = {
             "level": str(getattr(ctx.settings, "GEMINI_THINKING_LEVEL", "low")),
+            "source": "config",
+        }
+    image_gen = getattr(ctx.bot, "image_gen", None)
+    if image_gen is not None and getattr(image_gen, "enabled", False):
+        image_thinking = await image_gen.thinking_level_info()
+    else:
+        image_thinking = {
+            "level": str(getattr(ctx.settings, "GEMINI_IMAGE_THINKING_LEVEL", "minimal")),
             "source": "config",
         }
     return {
@@ -385,11 +441,59 @@ async def admin_gemini_usage(ctx: Any, period: str = "today") -> dict[str, Any]:
             for row in models
         ],
         "thinking": thinking,
+        "image_generation": {
+            "calls": image_totals["calls"],
+            "errors": image_totals["errors"],
+            "prompt_tokens": image_totals["prompt_tokens"],
+            "completion_tokens": image_totals["completion_tokens"],
+            "est_cost_usd": round(image_totals["cost_usd"], 6),
+            "models": [
+                {
+                    "model": row["model"],
+                    "calls": row["calls"],
+                    "errors": row["errors"],
+                    "prompt_tokens": row["prompt_tokens"],
+                    "completion_tokens": row["completion_tokens"],
+                    "est_cost_usd": round(float(row["cost_usd"]), 6),
+                }
+                for row in image_models
+            ],
+        },
+        "image_thinking": image_thinking,
         "note": (
             "Costs are estimates from configured PRICE_GEMINI_* rates; Gemini has "
             "no live balance endpoint."
         ),
     }
+
+
+async def admin_set_gemini_image_thinking(ctx: Any, level: str) -> dict[str, Any]:
+    """Show/set the Gemini image-generation thinking level (owner-only tool)."""
+    cleaned = str(level or "").strip().lower()
+    configured = str(getattr(ctx.settings, "GEMINI_IMAGE_THINKING_LEVEL", "minimal"))
+    if cleaned in {"", "show"}:
+        image_gen = getattr(ctx.bot, "image_gen", None)
+        if image_gen is not None:
+            return {"ok": True, **await image_gen.thinking_level_info()}
+        return {"ok": True, "level": configured, "source": "config"}
+    if cleaned in {"reset", "clear"}:
+        async with ctx.db.atomic() as tx:
+            cleared = await repo_settings.clear_gemini_image_thinking_level(tx)
+        return {
+            "ok": True,
+            "reset": cleared,
+            "level": configured,
+            "source": "config",
+        }
+    if cleaned not in GEMINI_IMAGE_THINKING_LEVELS:
+        return {
+            "error": (
+                f"level must be one of {', '.join(GEMINI_IMAGE_THINKING_LEVELS)}, or reset."
+            )
+        }
+    async with ctx.db.atomic() as tx:
+        await repo_settings.set_gemini_image_thinking_level(tx, cleaned)
+    return {"ok": True, "level": cleaned, "source": "runtime"}
 
 
 async def admin_set_gemini_thinking(ctx: Any, level: str) -> dict[str, Any]:

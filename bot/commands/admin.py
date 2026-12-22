@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 
 from ..agent.tools.admin import admin_refresh_links as refresh_links_tool
-from ..config import GEMINI_THINKING_LEVELS
+from ..config import GEMINI_IMAGE_THINKING_LEVELS, GEMINI_THINKING_LEVELS
 from ..db import repo_settings, repo_usage
 from ..timeutil import get_zone, local_day_bounds, now_utc
 from .helpers import build_ctx, is_owner, scope_id_for
@@ -117,7 +117,10 @@ def setup(bot: Any) -> None:
         rows = await repo_usage.usage_by_user(bot.db, start, end)
         totals = await repo_usage.totals_between(bot.db, start, end)
         gemini = await repo_usage.kind_usage_between(bot.db, start, end, kind="vision")
-        if not rows and not gemini["calls"]:
+        image_gen = await repo_usage.kind_usage_between(
+            bot.db, start, end, kind="image_gen"
+        )
+        if not rows and not gemini["calls"] and not image_gen["calls"]:
             await interaction.response.send_message(
                 f"No usage in the last {period}.", ephemeral=True
             )
@@ -133,6 +136,8 @@ def setup(bot: Any) -> None:
             f"${totals['cost_usd']:.4f} estimated total.\n"
             f"Gemini vision: {gemini['calls']} calls, "
             f"${gemini['cost_usd']:.4f} estimated.\n"
+            f"Gemini image generation: {image_gen['calls']} calls, "
+            f"${image_gen['cost_usd']:.4f} estimated.\n"
         )
         await interaction.response.send_message(
             (summary + "\n".join(lines))[:1900], ephemeral=True
@@ -225,10 +230,13 @@ def setup(bot: Any) -> None:
     admin.add_command(tasks)
 
     gemini = app_commands.Group(
-        name="gemini", description="Gemini vision spend and thinking level."
+        name="gemini",
+        description="Gemini vision/image-generation spend and thinking levels.",
     )
 
-    @gemini.command(name="usage", description="Spend and calls for Gemini vision.")
+    @gemini.command(
+        name="usage", description="Spend and calls for Gemini vision and image generation."
+    )
     @OWNER_ONLY
     @app_commands.describe(period="today, 7d or 30d.")
     async def gemini_usage(interaction: discord.Interaction, period: str = "today") -> None:
@@ -242,6 +250,12 @@ def setup(bot: Any) -> None:
         models = await repo_usage.usage_by_model_between(
             bot.db, start, end, kind="vision"
         )
+        image_totals = await repo_usage.kind_usage_between(
+            bot.db, start, end, kind="image_gen"
+        )
+        image_models = await repo_usage.usage_by_model_between(
+            bot.db, start, end, kind="image_gen"
+        )
         lines = [
             f"Gemini vision usage ({period}):",
             f"• Calls: {totals['calls']} ({totals['errors']} error(s))",
@@ -249,8 +263,24 @@ def setup(bot: Any) -> None:
             f"• Estimated spend: ${totals['cost_usd']:.6f}",
         ]
         if models:
-            lines.append("By model:")
+            lines.append("Vision by model:")
             for row in models[:10]:
+                lines.append(
+                    f"• {row['model'] or 'unknown'}: {row['calls']} calls, "
+                    f"${float(row['cost_usd']):.6f}"
+                )
+        lines.extend(
+            [
+                f"Gemini image generation usage ({period}):",
+                f"• Calls: {image_totals['calls']} ({image_totals['errors']} error(s))",
+                f"• Tokens: {image_totals['prompt_tokens']} in + "
+                f"{image_totals['completion_tokens']} out",
+                f"• Estimated spend: ${image_totals['cost_usd']:.6f}",
+            ]
+        )
+        if image_models:
+            lines.append("Image generation by model:")
+            for row in image_models[:10]:
                 lines.append(
                     f"• {row['model'] or 'unknown'}: {row['calls']} calls, "
                     f"${float(row['cost_usd']):.6f}"
@@ -259,11 +289,24 @@ def setup(bot: Any) -> None:
         if vision is not None and getattr(vision, "enabled", False):
             info = await vision.thinking_level_info()
             lines.append(
-                f"Thinking level: {info['level']} ({info['source']})"
+                f"Vision thinking level: {info['level']} ({info['source']})"
             )
         else:
             configured = getattr(bot.settings, "GEMINI_THINKING_LEVEL", "low")
             lines.append(f"Vision disabled; configured thinking level: {configured}")
+        image_gen = getattr(bot, "image_gen", None)
+        if image_gen is not None and getattr(image_gen, "enabled", False):
+            info = await image_gen.thinking_level_info()
+            lines.append(
+                f"Image-generation thinking level: {info['level']} ({info['source']})"
+            )
+        else:
+            configured_image = getattr(
+                bot.settings, "GEMINI_IMAGE_THINKING_LEVEL", "minimal"
+            )
+            lines.append(
+                f"Image generation disabled; configured thinking level: {configured_image}"
+            )
         lines.append(
             "Estimates use PRICE_GEMINI_* config; Gemini has no balance endpoint."
         )
@@ -318,6 +361,63 @@ def setup(bot: Any) -> None:
             await repo_settings.set_gemini_thinking_level(tx, cleaned)
         await interaction.response.send_message(
             f"Gemini thinking level set to **{cleaned}**.", ephemeral=True
+        )
+
+    @gemini.command(
+        name="image-thinking",
+        description=(
+            "Show or set the Gemini image-generation thinking level "
+            "(minimal/medium/high/default; independent of vision)."
+        ),
+    )
+    @OWNER_ONLY
+    @app_commands.describe(
+        level="minimal, medium, high, default (omit thinkingConfig), or reset."
+    )
+    async def gemini_image_thinking(
+        interaction: discord.Interaction, level: str | None = None
+    ) -> None:
+        image_gen = getattr(bot, "image_gen", None)
+        configured = getattr(bot.settings, "GEMINI_IMAGE_THINKING_LEVEL", "minimal")
+        if level is None:
+            if image_gen is not None:
+                info = await image_gen.thinking_level_info()
+                text = (
+                    f"Gemini image-generation thinking level: **{info['level']}** "
+                    f"({info['source']}).\nConfig default: {info['config_default']}.\n"
+                )
+            else:
+                text = (
+                    f"Gemini image-generation thinking level: **{configured}** (config).\n"
+                )
+            text += f"Valid: {', '.join(GEMINI_IMAGE_THINKING_LEVELS)}, or reset."
+            await interaction.response.send_message(text, ephemeral=True)
+            return
+        cleaned = level.strip().lower()
+        if cleaned in {"reset", "clear"}:
+            async with bot.db.atomic() as tx:
+                cleared = await repo_settings.clear_gemini_image_thinking_level(tx)
+            await interaction.response.send_message(
+                (
+                    f"Reset to config default ({configured})."
+                    if cleared
+                    else "No runtime override was set."
+                ),
+                ephemeral=True,
+            )
+            return
+        if cleaned not in GEMINI_IMAGE_THINKING_LEVELS:
+            await interaction.response.send_message(
+                f"Invalid level `{level}`. Valid: "
+                f"{', '.join(GEMINI_IMAGE_THINKING_LEVELS)}, or reset.",
+                ephemeral=True,
+            )
+            return
+        async with bot.db.atomic() as tx:
+            await repo_settings.set_gemini_image_thinking_level(tx, cleaned)
+        await interaction.response.send_message(
+            f"Gemini image-generation thinking level set to **{cleaned}**.",
+            ephemeral=True,
         )
 
     admin.add_command(gemini)

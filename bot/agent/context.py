@@ -32,6 +32,10 @@ class ToolContext:
     request_id: str | None = None
     # Discord message id of the request that triggered this run, when known.
     message_id: int | None = None
+    # If the request is a Discord reply, the message it is replying to.
+    reply_to_message_id: int | None = None
+    # Original request text (after mention cleanup), for tools like image generation.
+    request_text: str | None = None
     # Files staged by tools (filename, bytes); sent with the final reply.
     pending_files: list[tuple[str, bytes]] = field(default_factory=list)
 

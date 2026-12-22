@@ -24,6 +24,7 @@ DEFAULT_PERSONA = (
 
 
 GEMINI_THINKING_LEVELS = ("minimal", "low", "medium", "high", "default")
+GEMINI_IMAGE_THINKING_LEVELS = ("minimal", "medium", "high", "default")
 
 
 class Settings(BaseSettings):
@@ -51,7 +52,8 @@ class Settings(BaseSettings):
     LLM_MAX_CONCURRENCY: int = 5
     LLM_TIMEOUT_SECONDS: int = 60
     # Hard cap on one user request, including queueing and tool execution.
-    LLM_REQUEST_TIMEOUT_SECONDS: float = 90.0
+    # Higher than the per-tool default so image generation can finish.
+    LLM_REQUEST_TIMEOUT_SECONDS: float = 180.0
     # Max time one tool call may run before the model gets a timeout error.
     LLM_TOOL_TIMEOUT_SECONDS: float = 30.0
     LLM_MAX_TOOL_ITERATIONS: int = 6
@@ -110,6 +112,20 @@ class Settings(BaseSettings):
     PRICE_GEMINI_INPUT_PER_MTOK: float = 0.10
     PRICE_GEMINI_OUTPUT_PER_MTOK: float = 0.40
 
+    # Image generation (Gemini Nano Banana) --------------------------------
+    # Optional image generation/editing. Disabled when GEMINI_API_KEY is unset.
+    IMAGE_GEN_ENABLED: bool = True
+    GEMINI_IMAGE_MODEL: str = "gemini-nano-banana-3"
+    # Image-generation thinking is independent of GEMINI_THINKING_LEVEL (vision).
+    # Default is the fastest/minimum level; override at runtime with
+    # /admin gemini image-thinking <level> or per request when the user asks
+    # the model to think really hard.
+    GEMINI_IMAGE_THINKING_LEVEL: str = "minimal"
+    GEMINI_IMAGE_TIMEOUT_SECONDS: float = 120.0
+    IMAGE_GEN_MAX_CONCURRENCY: int = 1
+    IMAGE_GEN_DAILY_LIMIT: int = 15
+    IMAGE_GEN_MAX_REFERENCE_IMAGES: int = 4
+
     # Features ---------------------------------------------------------------
     FEATURES_ENABLED: str = ""
 
@@ -162,6 +178,11 @@ class Settings(BaseSettings):
         return bool(self.VISION_ENABLED and (self.GEMINI_API_KEY or "").strip())
 
     @property
+    def image_gen_enabled(self) -> bool:
+        """True when image generation is enabled and configured."""
+        return bool(self.IMAGE_GEN_ENABLED and (self.GEMINI_API_KEY or "").strip())
+
+    @property
     def db_path(self) -> Path:
         return Path(self.DB_PATH)
 
@@ -212,6 +233,12 @@ class Settings(BaseSettings):
             + max(0, completion_tokens) * self.PRICE_GEMINI_OUTPUT_PER_MTOK
         ) / 1_000_000
         return round(cost, 8)
+
+    def estimate_image_cost_usd(
+        self, prompt_tokens: int, completion_tokens: int
+    ) -> float:
+        """Estimate USD cost of one Gemini image-generation call."""
+        return self.estimate_vision_cost_usd(prompt_tokens, completion_tokens)
 
     def validate_runtime(self) -> list[str]:
         """Return a list of human-readable problems with the configuration."""

@@ -25,6 +25,9 @@ digests, and cost controls.
 - **Image recall**: "show me that funny dog meme from 2025" — the bot finds the
   image, refreshes Discord's expired CDN link, downloads it transiently, and
   re-uploads the actual image as an attachment to its reply.
+- **Image generation**: "generate an image of a neon cyberpunk cat", or attach /
+  reply to an image and ask to edit it — the bot calls Gemini Nano Banana 3 with
+  a text prompt, reference image(s), or both, and attaches the result.
 - **Video extraction**: "get the video from this tweet" — the bot inspects the
   request/reply message's attachments and embeds, resolves Twitter/X links to
   direct video URLs via fxtwitter/vxtwitter, downloads the video transiently,
@@ -129,7 +132,7 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `LLM_THINKING` | `false` | Enable DeepSeek thinking mode (slower, pricier). |
 | `LLM_MAX_CONCURRENCY` | `5` | Concurrent LLM calls (so multiple people can be answered at once). |
 | `LLM_TIMEOUT_SECONDS` | `60` | Per-call timeout. |
-| `LLM_REQUEST_TIMEOUT_SECONDS` | `90` | Hard cap for one user request, including queue wait and tools. |
+| `LLM_REQUEST_TIMEOUT_SECONDS` | `180` | Hard cap for one user request, including queue wait and tools (allows image generation). |
 | `LLM_TOOL_TIMEOUT_SECONDS` | `30` | Max time one tool call may run; on timeout the model gets an error and can continue. |
 | `LLM_MAX_TOOL_ITERATIONS` | `6` | Tool-loop budget; final pass forces an answer. |
 | `LLM_TOOL_BUDGET_SECONDS` | `20` | Soft wall-clock budget for tool rounds; once reached the next pass answers without tools. |
@@ -165,6 +168,13 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `VISION_AUTO_MAX_IMAGES` | `2` | Max images auto-analyzed per request. |
 | `PRICE_GEMINI_INPUT_PER_MTOK` | `0.10` | Gemini input pricing for usage/cost estimation. |
 | `PRICE_GEMINI_OUTPUT_PER_MTOK` | `0.40` | Gemini output pricing for usage/cost estimation. |
+| `IMAGE_GEN_ENABLED` | `true` | Enable Gemini image generation/editing (also requires `GEMINI_API_KEY`). |
+| `GEMINI_IMAGE_MODEL` | `gemini-nano-banana-3` | Image generation/editing model (Nano Banana 3). |
+| `GEMINI_IMAGE_THINKING_LEVEL` | `minimal` | Image-generation thinking level (`minimal`, `medium`, `high`, `default`), independent of vision. Runtime override via `/admin gemini image-thinking`. |
+| `GEMINI_IMAGE_TIMEOUT_SECONDS` | `120` | Per-call image generation timeout. |
+| `IMAGE_GEN_MAX_CONCURRENCY` | `1` | Concurrent Gemini image-generation calls. |
+| `IMAGE_GEN_DAILY_LIMIT` | `15` | Max generated images per non-owner user per day (owner exempt). |
+| `IMAGE_GEN_MAX_REFERENCE_IMAGES` | `4` | Max reference images per generation request. |
 | `FEATURES_ENABLED` | empty | Comma list of optional features (none implemented yet). |
 | `DIGEST_ENABLED` | `true` | Nightly daily digests. |
 | `DIGEST_HOUR_LOCAL` / `DIGEST_MINUTE_LOCAL` | `3` / `30` | Digest job time. |
@@ -209,8 +219,9 @@ Owner only (ephemeral):
 - `/admin silence [enabled]` — pause non-owner requests while indexing/digests keep running
 - `/admin feature <name> [key] [value]` (optional-feature settings)
 - `/admin refresh-links [limit] [channel]` — regenerate fresh CDN links for stored images
-- `/admin gemini usage [today|7d|30d]` — Gemini vision calls, tokens and estimated spend
-- `/admin gemini thinking [minimal|low|medium|high|default|reset]` — show or set the Gemini thinking level
+- `/admin gemini usage [today|7d|30d]` — Gemini vision and image-generation calls, tokens and estimated spend
+- `/admin gemini thinking [minimal|low|medium|high|default|reset]` — show or set the Gemini vision thinking level
+- `/admin gemini image-thinking [minimal|medium|high|default|reset]` — show or set the image-generation thinking level (independent of vision)
 - `/admin digest-backfill [days]`
 
 Mention the bot (or reply to one of its messages) for the LLM agent. Example
@@ -439,6 +450,51 @@ vision model (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`):
   owner-only tools `admin_gemini_usage` and `admin_set_gemini_thinking` (e.g.
   "@Dennou-sama how much did I spend on gemini this week?" or "@Dennou-sama set
   gemini thinking to high").
+
+### Image generation (Gemini Nano Banana)
+
+When `GEMINI_API_KEY` is set and image generation is enabled, the agent can call
+`generate_image` to create or edit images using Gemini Nano Banana 3
+(`GEMINI_IMAGE_MODEL`, default `gemini-nano-banana-3`):
+
+- **Text-to-image**: "generate an image of a neon cyberpunk cat".
+- **Image-to-image / editing**: attach an image to the request (or reply to one)
+  and say "make this a watercolor painting" or "add a wizard hat". The current
+  message's images and its reply target are included automatically; the model can
+  also pass `reference_message_ids` / `reference_attachment_ids` for other
+  scope-locked images.
+- **Multimodal combination**: pass a prompt and one or more reference images
+  together (up to `IMAGE_GEN_MAX_REFERENCE_IMAGES`, 20 MB total into the request).
+
+Generated images are returned inline from Gemini, staged in memory and attached
+to the bot's reply. Nothing is written to disk or the database.
+
+Image-generation thinking is independent from vision reading:
+
+- Default is `GEMINI_IMAGE_THINKING_LEVEL=minimal` (fastest).
+- The owner can change it at runtime with `/admin gemini image-thinking <level>`
+  (or the `admin_set_gemini_image_thinking` tool), independently of
+  `/admin gemini thinking` which controls vision description.
+- If the requester explicitly asks the bot to "think really hard" / "take your
+  time" about the image, the tool can override that one call to `high` thinking.
+
+Non-owner users are limited to `IMAGE_GEN_DAILY_LIMIT` (default **15**) generated
+images per local day; the owner is exempt. `/usage me` shows today's usage.
+Embedding generation calls are logged in `usage_log` with `kind='image_gen'` and
+appear in `/admin gemini usage` and usage reports.
+
+### Gemini daily spend alerts
+
+Gemini spend is estimated locally from the `usage_log` token counts and
+`PRICE_GEMINI_*` settings for `vision` + `image_gen` calls — checking it is a
+SQLite query, not a paid API call. When estimated Gemini spend for the current
+local day crosses each whole dollar (`$1`, `$2`, `$3`, ...), the bot pings the
+owner in the channel where the call that crossed the threshold was invoked. If
+that channel cannot be resolved or the send fails, the alert is persisted in
+`kv_settings` and delivered in the next channel the bot is invoked from.
+Concurrent invocations are serialized around the threshold claim, so each
+dollar threshold produces at most one ping even when multiple Gemini calls
+finish at the same time.
 
 ### Tagging images
 

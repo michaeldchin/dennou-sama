@@ -64,6 +64,28 @@ class Gate:
 
         return ALLOWED
 
+    async def check_image_generation(self, *, user_id: int) -> GateDecision:
+        """Daily per-user image generation limit (owner is exempt)."""
+        if await repo_settings.is_blocked(self.db, user_id):
+            return GateDecision(False, "blocked", "You're blocked from using me here.")
+        if user_id == self.settings.OWNER_USER_ID:
+            return ALLOWED
+
+        start, end = local_day_bounds(now_utc().astimezone(self.tz).date(), self.tz)
+        limit = int(getattr(self.settings, "IMAGE_GEN_DAILY_LIMIT", 15) or 15)
+        used = await repo_usage.count_kind_between(
+            self.db, user_id, start, end, kind="image_gen", successful_only=True
+        )
+        if used >= limit:
+            reset_in = human_duration((midnight_utc(self.tz) - now_utc()).total_seconds())
+            return GateDecision(
+                False,
+                "image_limit",
+                f"You've hit today's image generation limit of {limit} images. "
+                f"Resets in {reset_in} (midnight {self.tz.key}).",
+            )
+        return ALLOWED
+
     async def usage_today(self, user_id: int) -> dict[str, Any]:
         start, end = local_day_bounds(now_utc().astimezone(self.tz).date(), self.tz)
         used = await repo_usage.count_requests_between(self.db, user_id, start, end)
@@ -76,10 +98,16 @@ class Gate:
         spent = await repo_usage.sum_cost_between(
             self.db, start, end, exclude_user_id=self.settings.OWNER_USER_ID
         )
+        images = await repo_usage.count_kind_between(
+            self.db, user_id, start, end, kind="image_gen", successful_only=True
+        )
+        image_limit = int(getattr(self.settings, "IMAGE_GEN_DAILY_LIMIT", 15) or 15)
         return {
             "requests": used,
             "limit": limit,
             "daily_budget_usd": round(budget, 2),
             "non_owner_spend_usd": round(spent, 4),
+            "images": images,
+            "image_limit": image_limit,
             "is_owner": user_id == self.settings.OWNER_USER_ID,
         }
