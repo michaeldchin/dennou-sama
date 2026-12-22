@@ -120,7 +120,15 @@ def setup(bot: Any) -> None:
         image_gen = await repo_usage.kind_usage_between(
             bot.db, start, end, kind="image_gen"
         )
-        if not rows and not gemini["calls"] and not image_gen["calls"]:
+        web_search = await repo_usage.kind_usage_between(
+            bot.db, start, end, kind="web_search"
+        )
+        if (
+            not rows
+            and not gemini["calls"]
+            and not image_gen["calls"]
+            and not web_search["calls"]
+        ):
             await interaction.response.send_message(
                 f"No usage in the last {period}.", ephemeral=True
             )
@@ -138,6 +146,8 @@ def setup(bot: Any) -> None:
             f"${gemini['cost_usd']:.4f} estimated.\n"
             f"Gemini image generation: {image_gen['calls']} calls, "
             f"${image_gen['cost_usd']:.4f} estimated.\n"
+            f"Gemini web search: {web_search['calls']} calls, "
+            f"${web_search['cost_usd']:.4f} estimated.\n"
         )
         await interaction.response.send_message(
             (summary + "\n".join(lines))[:1900], ephemeral=True
@@ -231,11 +241,12 @@ def setup(bot: Any) -> None:
 
     gemini = app_commands.Group(
         name="gemini",
-        description="Gemini vision/image-generation spend and thinking levels.",
+        description="Gemini vision/image-generation/web-search spend and thinking levels.",
     )
 
     @gemini.command(
-        name="usage", description="Spend and calls for Gemini vision and image generation."
+        name="usage",
+        description="Spend and calls for Gemini vision, image generation and web search.",
     )
     @OWNER_ONLY
     @app_commands.describe(period="today, 7d or 30d.")
@@ -255,6 +266,12 @@ def setup(bot: Any) -> None:
         )
         image_models = await repo_usage.usage_by_model_between(
             bot.db, start, end, kind="image_gen"
+        )
+        search_totals = await repo_usage.kind_usage_between(
+            bot.db, start, end, kind="web_search"
+        )
+        search_models = await repo_usage.usage_by_model_between(
+            bot.db, start, end, kind="web_search"
         )
         lines = [
             f"Gemini vision usage ({period}):",
@@ -281,6 +298,23 @@ def setup(bot: Any) -> None:
         if image_models:
             lines.append("Image generation by model:")
             for row in image_models[:10]:
+                lines.append(
+                    f"• {row['model'] or 'unknown'}: {row['calls']} calls, "
+                    f"${float(row['cost_usd']):.6f}"
+                )
+        lines.extend(
+            [
+                f"Gemini web search usage ({period}):",
+                f"• Calls: {search_totals['calls']} ({search_totals['errors']} error(s))",
+                f"• Tokens: {search_totals['prompt_tokens']} in + "
+                f"{search_totals['completion_tokens']} out",
+                f"• Estimated spend: ${search_totals['cost_usd']:.6f} "
+                "(includes per-query grounding estimate)",
+            ]
+        )
+        if search_models:
+            lines.append("Web search by model:")
+            for row in search_models[:10]:
                 lines.append(
                     f"• {row['model'] or 'unknown'}: {row['calls']} calls, "
                     f"${float(row['cost_usd']):.6f}"

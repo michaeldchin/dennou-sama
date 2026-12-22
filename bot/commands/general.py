@@ -47,13 +47,14 @@ COMMON_TIMEZONES = [
 ]
 
 HELP_TEXT = """**What I can do**
-• Answer questions and chat (I have no live internet access).
+• Answer questions and chat, and search the live web when I need current info.
 • Search the server's history: "when did Bob first mention Elden Ring?", "summarize #general this week", "who talks the most?", "find the pdf Sam sent in March".
 • Remember things: "remember that Sam is allergic to shrimp".
 • Calendar: "add game night every Friday at 8pm", "what's on the calendar this week?".
 • Reminders: "remind me in 2 hours to take the pizza out", "remind @bob tomorrow at 9 about the game".
 • Images: "post dog", "share that image where the cat is screaming", "tag this image as funny", "describe this screenshot". Use an action word like post/share/send/show to fetch one.
 • Image generation: "generate an image of a neon cyberpunk cat", or attach/reply to an image and say "make this look like a watercolor painting".
+• Web search: "what happened in the news today?", "what's the latest version of Python?".
 • Videos: "get the video from this tweet", "download this video" (from an embed or attachment), or pass a Twitter/X link.
 • General help: writing, code, math, brainstorming.
 

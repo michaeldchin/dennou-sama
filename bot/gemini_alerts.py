@@ -20,7 +20,7 @@ from .timeutil import get_zone, local_day_bounds, now_utc
 
 logger = logging.getLogger(__name__)
 
-GEMINI_USAGE_KINDS = ("vision", "image_gen")
+GEMINI_USAGE_KINDS = ("vision", "image_gen", "web_search")
 ALERT_STEP_USD = 1.0
 KEY_DAY = "gemini_spend_alert_day"
 KEY_THRESHOLD = "gemini_spend_alert_threshold"

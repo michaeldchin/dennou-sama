@@ -67,7 +67,7 @@ def register(registry: ToolRegistry) -> None:
         name="admin_usage_report",
         description=(
             "Owner-only: usage and estimated cost per user for a period, including "
-            "Gemini vision call/token/spend breakdown."
+            "Gemini vision, image generation and web search breakdowns."
         ),
         parameters=object_schema(
             {"period": string("Reporting period.", enum=PERIODS)}, required=["period"]
@@ -77,9 +77,9 @@ def register(registry: ToolRegistry) -> None:
     registry.register(Tool(
         name="admin_gemini_usage",
         description=(
-            "Owner-only: how much was spent on Gemini vision for a period: calls, "
-            "errors, tokens, per-model breakdown, estimated USD and current thinking "
-            "level."
+            "Owner-only: how much was spent on Gemini vision, image generation and "
+            "web search for a period: calls, errors, tokens, per-model breakdown, "
+            "estimated USD and current thinking levels."
         ),
         parameters=object_schema(
             {"period": string("Reporting period.", enum=PERIODS)}, required=["period"]
@@ -329,6 +329,12 @@ async def admin_usage_report(ctx: Any, period: str) -> dict[str, Any]:
     image_models = await repo_usage.usage_by_model_between(
         ctx.db, start_iso, end_iso, kind="image_gen"
     )
+    search_totals = await repo_usage.kind_usage_between(
+        ctx.db, start_iso, end_iso, kind="web_search"
+    )
+    search_models = await repo_usage.usage_by_model_between(
+        ctx.db, start_iso, end_iso, kind="web_search"
+    )
     return {
         "period": period,
         "from": start_iso,
@@ -383,6 +389,24 @@ async def admin_usage_report(ctx: Any, period: str) -> dict[str, Any]:
                 for row in image_models
             ],
         },
+        "gemini_web_search": {
+            "calls": search_totals["calls"],
+            "errors": search_totals["errors"],
+            "prompt_tokens": search_totals["prompt_tokens"],
+            "completion_tokens": search_totals["completion_tokens"],
+            "est_cost_usd": round(search_totals["cost_usd"], 6),
+            "models": [
+                {
+                    "model": row["model"],
+                    "calls": row["calls"],
+                    "errors": row["errors"],
+                    "prompt_tokens": row["prompt_tokens"],
+                    "completion_tokens": row["completion_tokens"],
+                    "est_cost_usd": round(float(row["cost_usd"]), 6),
+                }
+                for row in search_models
+            ],
+        },
         "note": "Costs are estimates from configured DeepSeek and Gemini prices.",
     }
 
@@ -403,6 +427,12 @@ async def admin_gemini_usage(ctx: Any, period: str = "today") -> dict[str, Any]:
     )
     image_models = await repo_usage.usage_by_model_between(
         ctx.db, start_iso, end_iso, kind="image_gen"
+    )
+    search_totals = await repo_usage.kind_usage_between(
+        ctx.db, start_iso, end_iso, kind="web_search"
+    )
+    search_models = await repo_usage.usage_by_model_between(
+        ctx.db, start_iso, end_iso, kind="web_search"
     )
     vision = getattr(ctx.bot, "vision", None)
     if vision is not None and getattr(vision, "enabled", False):
@@ -460,6 +490,24 @@ async def admin_gemini_usage(ctx: Any, period: str = "today") -> dict[str, Any]:
             ],
         },
         "image_thinking": image_thinking,
+        "web_search": {
+            "calls": search_totals["calls"],
+            "errors": search_totals["errors"],
+            "prompt_tokens": search_totals["prompt_tokens"],
+            "completion_tokens": search_totals["completion_tokens"],
+            "est_cost_usd": round(search_totals["cost_usd"], 6),
+            "models": [
+                {
+                    "model": row["model"],
+                    "calls": row["calls"],
+                    "errors": row["errors"],
+                    "prompt_tokens": row["prompt_tokens"],
+                    "completion_tokens": row["completion_tokens"],
+                    "est_cost_usd": round(float(row["cost_usd"]), 6),
+                }
+                for row in search_models
+            ],
+        },
         "note": (
             "Costs are estimates from configured PRICE_GEMINI_* rates; Gemini has "
             "no live balance endpoint."

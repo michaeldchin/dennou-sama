@@ -33,6 +33,7 @@ from .monitor import BalanceMonitor
 from .scheduler import BotScheduler
 from .timeutil import now_iso
 from .vision import VisionService
+from .web_search import WebSearchService
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,7 @@ class BotApp(commands.Bot):
         self.image_history = RecentImageHistory()
         self.vision = VisionService(settings, self.db)
         self.image_gen = ImageGenerationService(settings, self.db)
+        self.web_search = WebSearchService(settings, self.db)
         self.gemini_spend = GeminiSpendMonitor(self)
 
         self.owner_dm_channel_id: int | None = None
@@ -156,6 +158,7 @@ class BotApp(commands.Bot):
             await self.llm.close()
             await self.vision.close()
             await self.image_gen.close()
+            await self.web_search.close()
             await self.db.close()
         except Exception:  # noqa: BLE001
             logger.exception("Error during shutdown")

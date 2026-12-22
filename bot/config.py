@@ -126,6 +126,17 @@ class Settings(BaseSettings):
     IMAGE_GEN_DAILY_LIMIT: int = 15
     IMAGE_GEN_MAX_REFERENCE_IMAGES: int = 4
 
+    # Web search (Gemini Google Search grounding) ---------------------------
+    # Optional live web search. Disabled automatically when GEMINI_API_KEY is unset.
+    WEB_SEARCH_ENABLED: bool = True
+    # Blank falls back to GEMINI_MODEL (Gemini 3.5 Flash-Lite supports google_search).
+    GEMINI_SEARCH_MODEL: str = ""
+    GEMINI_SEARCH_TIMEOUT_SECONDS: float = 30.0
+    WEB_SEARCH_MAX_CONCURRENCY: int = 2
+    # Gemini 3+ grounding pricing: $14 / 1,000 billed search queries after the
+    # monthly free allowance (not modeled locally; conservative by default).
+    PRICE_GEMINI_SEARCH_PER_QUERY_USD: float = 0.014
+
     # Features ---------------------------------------------------------------
     FEATURES_ENABLED: str = ""
 
@@ -181,6 +192,11 @@ class Settings(BaseSettings):
     def image_gen_enabled(self) -> bool:
         """True when image generation is enabled and configured."""
         return bool(self.IMAGE_GEN_ENABLED and (self.GEMINI_API_KEY or "").strip())
+
+    @property
+    def web_search_enabled(self) -> bool:
+        """True when live web search is enabled and configured."""
+        return bool(self.WEB_SEARCH_ENABLED and (self.GEMINI_API_KEY or "").strip())
 
     @property
     def db_path(self) -> Path:
@@ -239,6 +255,17 @@ class Settings(BaseSettings):
     ) -> float:
         """Estimate USD cost of one Gemini image-generation call."""
         return self.estimate_vision_cost_usd(prompt_tokens, completion_tokens)
+
+    def estimate_search_cost_usd(
+        self,
+        prompt_tokens: int,
+        completion_tokens: int,
+        search_queries: int = 0,
+    ) -> float:
+        """Estimate USD cost of one Gemini grounded web search call."""
+        token_cost = self.estimate_vision_cost_usd(prompt_tokens, completion_tokens)
+        query_cost = max(0, int(search_queries)) * self.PRICE_GEMINI_SEARCH_PER_QUERY_USD
+        return round(token_cost + query_cost, 8)
 
     def validate_runtime(self) -> list[str]:
         """Return a list of human-readable problems with the configuration."""

@@ -28,6 +28,11 @@ digests, and cost controls.
 - **Image generation**: "generate an image of a neon cyberpunk cat", or attach /
   reply to an image and ask to edit it — the bot calls Gemini Nano Banana 3 with
   a text prompt, reference image(s), or both, and attaches the result.
+- **Web search**: when a question needs current or niche real-world information,
+  the DeepSeek agent calls a `web_search` tool backed by Gemini Google Search
+  grounding. Gemini returns neutral research notes and source links; DeepSeek
+  still writes the final reply in Dennou's persona and the requester's preferred
+  language/style, citing sources as markdown links.
 - **Video extraction**: "get the video from this tweet" — the bot inspects the
   request/reply message's attachments and embeds, resolves Twitter/X links to
   direct video URLs via fxtwitter/vxtwitter, downloads the video transiently,
@@ -175,6 +180,11 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `IMAGE_GEN_MAX_CONCURRENCY` | `1` | Concurrent Gemini image-generation calls. |
 | `IMAGE_GEN_DAILY_LIMIT` | `15` | Max generated images per non-owner user per day (owner exempt). |
 | `IMAGE_GEN_MAX_REFERENCE_IMAGES` | `4` | Max reference images per generation request. |
+| `WEB_SEARCH_ENABLED` | `true` | Enable the live Gemini-backed `web_search` tool (also requires `GEMINI_API_KEY`). |
+| `GEMINI_SEARCH_MODEL` | empty | Search grounding model; blank uses `GEMINI_MODEL` (`gemini-3.5-flash-lite`). |
+| `GEMINI_SEARCH_TIMEOUT_SECONDS` | `30` | Per-call web search timeout. |
+| `WEB_SEARCH_MAX_CONCURRENCY` | `2` | Concurrent Gemini web search calls. |
+| `PRICE_GEMINI_SEARCH_PER_QUERY_USD` | `0.014` | Per-search-query grounding estimate for Gemini 3+ spend tracking. |
 | `FEATURES_ENABLED` | empty | Comma list of optional features (none implemented yet). |
 | `DIGEST_ENABLED` | `true` | Nightly daily digests. |
 | `DIGEST_HOUR_LOCAL` / `DIGEST_MINUTE_LOCAL` | `3` / `30` | Digest job time. |
@@ -219,7 +229,7 @@ Owner only (ephemeral):
 - `/admin silence [enabled]` — pause non-owner requests while indexing/digests keep running
 - `/admin feature <name> [key] [value]` (optional-feature settings)
 - `/admin refresh-links [limit] [channel]` — regenerate fresh CDN links for stored images
-- `/admin gemini usage [today|7d|30d]` — Gemini vision and image-generation calls, tokens and estimated spend
+- `/admin gemini usage [today|7d|30d]` — Gemini vision, image-generation and web-search calls, tokens and estimated spend
 - `/admin gemini thinking [minimal|low|medium|high|default|reset]` — show or set the Gemini vision thinking level
 - `/admin gemini image-thinking [minimal|medium|high|default|reset]` — show or set the image-generation thinking level (independent of vision)
 - `/admin digest-backfill [days]`
@@ -486,8 +496,8 @@ appear in `/admin gemini usage` and usage reports.
 ### Gemini daily spend alerts
 
 Gemini spend is estimated locally from the `usage_log` token counts and
-`PRICE_GEMINI_*` settings for `vision` + `image_gen` calls — checking it is a
-SQLite query, not a paid API call. When estimated Gemini spend for the current
+`PRICE_GEMINI_*` settings for `vision` + `image_gen` + `web_search` calls —
+checking it is a SQLite query, not a paid API call. When estimated Gemini spend for the current
 local day crosses each whole dollar (`$1`, `$2`, `$3`, ...), the bot pings the
 owner in the channel where the call that crossed the threshold was invoked. If
 that channel cannot be resolved or the send fails, the alert is persisted in

@@ -16,6 +16,7 @@ from . import (
     users,
     videos,
     vision,
+    web_search,
 )
 from .registry import Tool, ToolRegistry
 
@@ -27,6 +28,7 @@ def register_core_tools(registry: ToolRegistry) -> None:
     image_gen.register(registry)
     videos.register(registry)
     vision.register(registry)
+    web_search.register(registry)
     calendar.register(registry)
     reminders.register(registry)
     memory.register(registry)

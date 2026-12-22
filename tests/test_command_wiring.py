@@ -136,5 +136,6 @@ async def test_refresh_links_command_registered(settings, tmp_path):
         assert app.registry.get("admin_set_gemini_image_thinking") is not None
         assert app.registry.get("generate_image") is not None
         assert app.registry.get("extract_video") is not None
+        assert app.registry.get("web_search") is not None
     finally:
         await app.close()
