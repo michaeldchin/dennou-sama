@@ -7,7 +7,7 @@ from typing import Any
 
 from ...db import repo_messages
 from ...link_refresh import cached_fresh_url
-from ...timeutil import local_date, local_str
+from ...timeutil import from_iso, local_date, local_str
 from .common import (
     channel_name_map,
     clamp_limit,
@@ -16,6 +16,18 @@ from .common import (
     window,
 )
 from .registry import Tool, ToolRegistry, boolean, integer, object_schema, string, string_array
+
+STAT_GROUPS = ("author", "channel", "day", "hour", "month", "weekday")
+_WEEKDAYS = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
+_WEEKDAY_ORDER = {name: index for index, name in enumerate(_WEEKDAYS)}
 
 
 def register(registry: ToolRegistry) -> None:
@@ -117,15 +129,24 @@ def register(registry: ToolRegistry) -> None:
         Tool(
             name="message_stats",
             description=(
-                "Compute message counts grouped by author, channel, day or hour, with "
-                "optional filters and a keyword query. YOU MUST use this for any "
-                "counting question ('who talks the most', 'how many times did X say Y'); "
-                "never estimate counts yourself."
+                "Compute message counts grouped by author, channel, day, hour, month "
+                "or weekday, with optional filters and a keyword query. Optionally "
+                "pass breakdown_by for a cross-tab: e.g. per-member monthly counts "
+                "use group_by='author' and breakdown_by='month'; per-channel monthly "
+                "counts use group_by='channel' and breakdown_by='month'. YOU MUST use "
+                "this for any counting question ('who talks the most', 'how many times "
+                "did X say Y', 'messages per person per month'); never estimate counts "
+                "yourself."
             ),
             parameters=object_schema(
                 {
                     "group_by": string(
-                        "Dimension to group by.", enum=["author", "channel", "day", "hour"]
+                        "Primary dimension to group by.", enum=list(STAT_GROUPS)
+                    ),
+                    "breakdown_by": string(
+                        "Optional second dimension for a cross-tab (e.g. month for a "
+                        "per-member monthly breakdown). Must differ from group_by.",
+                        enum=list(STAT_GROUPS),
                     ),
                     "after": string("ISO-8601 lower bound."),
                     "before": string("ISO-8601 upper bound."),
@@ -333,9 +354,14 @@ async def message_stats(
     author_ids: list[int] | None = None,
     channel_ids: list[int] | None = None,
     query: str | None = None,
+    breakdown_by: str | None = None,
 ) -> dict[str, Any]:
-    if group_by not in {"author", "channel", "day", "hour"}:
-        return {"error": "group_by must be one of author, channel, day, hour."}
+    if group_by not in STAT_GROUPS:
+        return {"error": f"group_by must be one of {', '.join(STAT_GROUPS)}."}
+    if breakdown_by is not None and breakdown_by not in STAT_GROUPS:
+        return {"error": f"breakdown_by must be one of {', '.join(STAT_GROUPS)}."}
+    if breakdown_by == group_by:
+        return {"error": "breakdown_by must differ from group_by."}
     rows = await repo_messages.fetch_for_stats(
         ctx.db,
         ctx.scope_id,
@@ -346,30 +372,83 @@ async def message_stats(
         query=query,
     )
     channels = await channel_name_map(ctx)
-    counts: Counter[str] = Counter()
-    for row in rows:
-        if group_by == "author":
-            key = f"{row['author_display'] or row['author_id']} ({row['author_id']})"
-        elif group_by == "channel":
-            key = f"#{channels.get(int(row['channel_id']), row['channel_id'])}"
-        elif group_by == "day":
-            key = local_date(row["created_at"], ctx.tz)
-        else:
-            key = f"{int(local_str(row['created_at'], ctx.tz, '%H')):02d}:00"
-        counts[key] += 1
 
-    limit = 24 if group_by == "hour" else 25
-    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-    results = [{"key": key, "count": count} for key, count in ordered[:limit]]
+    def dimension_value(row: Any, dimension: str) -> str:
+        if dimension == "author":
+            return f"{row['author_display'] or row['author_id']} ({row['author_id']})"
+        if dimension == "channel":
+            return f"#{channels.get(int(row['channel_id']), row['channel_id'])}"
+        if dimension == "day":
+            return local_date(row["created_at"], ctx.tz)
+        if dimension == "hour":
+            return f"{int(local_str(row['created_at'], ctx.tz, '%H')):02d}:00"
+        if dimension == "month":
+            return local_str(row["created_at"], ctx.tz, "%Y-%m")
+        dt = from_iso(row["created_at"])
+        if dt is None:
+            return "unknown"
+        return _WEEKDAYS[dt.astimezone(ctx.tz).weekday()]
+
+    if breakdown_by is None:
+        counts: Counter[str] = Counter()
+        for row in rows:
+            counts[dimension_value(row, group_by)] += 1
+        limit = {"hour": 24, "weekday": 7, "day": 62, "month": 36}.get(group_by, 50)
+        ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        results = [{"key": key, "count": count} for key, count in ordered[:limit]]
+        note = "Counts come from stored, non-deleted, non-bot messages."
+        if len(counts) > limit:
+            note += " Only the top groups are shown."
+        return {
+            "group_by": group_by,
+            "total_messages": len(rows),
+            "distinct_groups": len(counts),
+            "results": results,
+            "note": note,
+        }
+
+    cross_tabs: dict[str, Counter[str]] = {}
+    for row in rows:
+        primary = dimension_value(row, group_by)
+        secondary = dimension_value(row, breakdown_by)
+        cross_tabs.setdefault(primary, Counter())[secondary] += 1
+
+    def secondary_sort(item: tuple[str, int]) -> Any:
+        if breakdown_by == "weekday":
+            return (_WEEKDAY_ORDER.get(item[0], 99), item[0])
+        if breakdown_by in {"month", "day", "hour"}:
+            return (0, item[0])
+        return (1, -item[1], item[0])
+
+    limit = 50
+    ordered_tabs = sorted(
+        cross_tabs.items(),
+        key=lambda item: (-sum(item[1].values()), item[0]),
+    )
+    results = []
+    for key, counter in ordered_tabs[:limit]:
+        breakdown = dict(sorted(counter.items(), key=secondary_sort))
+        results.append(
+            {
+                "key": key,
+                "count": sum(counter.values()),
+                "breakdown": breakdown,
+            }
+        )
+    distinct_groups = sum(len(counter) for counter in cross_tabs.values())
+    note = (
+        "Counts come from stored, non-deleted, non-bot messages. "
+        "Each result's 'breakdown' maps the secondary dimension to its message count."
+    )
+    if len(cross_tabs) > limit:
+        note += " Only the top primary groups are shown."
     return {
         "group_by": group_by,
+        "breakdown_by": breakdown_by,
         "total_messages": len(rows),
-        "distinct_groups": len(counts),
+        "distinct_groups": distinct_groups,
         "results": results,
-        "note": (
-            "Counts come from stored, non-deleted, non-bot messages."
-            + (" Only the top groups are shown." if len(counts) > limit else "")
-        ),
+        "note": note,
     }
 
 

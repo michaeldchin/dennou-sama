@@ -21,7 +21,8 @@ digests, and cost controls.
   posts, archived threads, plus a one-time resumable backfill and catch-up after
   downtime.
 - **History Q&A**: "when did Bob first mention Elden Ring?", "summarize #general
-  last week", "who talks the most?", "find the PDF Sam sent in March".
+  last week", "who talks the most?", "how many messages did each member send per
+  month?", "find the PDF Sam sent in March".
 - **Image recall**: "show me that funny dog meme from 2025" — the bot finds the
   image, refreshes Discord's expired CDN link, downloads it transiently, and
   re-uploads the actual image as an attachment to its reply.
