@@ -134,6 +134,32 @@ async def test_owner_only_tool_hidden_from_non_owner(ctx, settings):
 
 
 @pytest.mark.asyncio
+async def test_excluded_tools_hidden_and_rejected(ctx, settings):
+    llm = FakeLLM(
+        [
+            FakeMessage(tool_calls=[FakeToolCall("call_1", "search_messages", '{"query":"x"}')]),
+            FakeMessage(content="done"),
+        ]
+    )
+    runner = AgentRunner(llm, ctx.db, settings, _registry(), PromptBuilder(settings))
+    await runner.run(
+        ctx,
+        dynamic_system="d",
+        request_text="hi",
+        kind="voice",
+        excluded_tools={"search_messages"},
+        max_output_tokens=99,
+    )
+    schemas = llm.kwargs[0].get("tools") or []
+    assert "search_messages" not in [schema["function"]["name"] for schema in schemas]
+    assert llm.kwargs[0].get("max_tokens") == 99
+
+    # The model asked for the excluded tool anyway: the server refuses it.
+    tool_rows = [m for m in llm.calls[1] if m.get("role") == "tool"]
+    assert tool_rows and "not available" in tool_rows[0]["content"]
+
+
+@pytest.mark.asyncio
 async def test_owner_only_tool_rejected_server_side(ctx, settings):
     llm = FakeLLM(
         [

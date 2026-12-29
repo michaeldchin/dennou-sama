@@ -180,3 +180,25 @@ def test_speakable_text_truncates_at_a_sentence_boundary() -> None:
     cleaned = speakable_text(raw, max_chars=40)
     assert len(cleaned) <= 41
     assert cleaned.endswith((".", "…"))
+
+
+def test_speakable_text_flattens_lists_into_sentences() -> None:
+    raw = "Try these:\n- ask Bob\n- check #general\n- search the web"
+    cleaned = speakable_text(raw, max_sentences=5)
+    assert "\n" not in cleaned
+    assert "- " not in cleaned
+    assert "ask Bob" in cleaned
+    # Markdown punctuation is dropped too, so "#general" is spoken as "general".
+    assert "check general" in cleaned
+
+    # With the default two-sentence cap the tail of the list is dropped.
+    capped = speakable_text(raw)
+    assert "search the web" not in capped
+
+
+def test_speakable_text_strips_emoji_and_extra_sentences() -> None:
+    raw = "Hey 😀 that's funny! Bob said so. And also Alice. And Charlie."
+    cleaned = speakable_text(raw)
+    assert "😀" not in cleaned
+    assert "And also Alice" not in cleaned
+    assert cleaned == "Hey that's funny! Bob said so."

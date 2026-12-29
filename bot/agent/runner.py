@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,7 +63,10 @@ class AgentRunner:
         conversation: list[dict[str, str]] | None = None,
         kind: str = "chat",
         busy_notifier: Any = None,
+        max_output_tokens: int | None = None,
+        excluded_tools: Iterable[str] | None = None,
     ) -> RunResult:
+        excluded = {str(name) for name in (excluded_tools or ()) if str(name).strip()}
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.prompts.static_system},
             {"role": "system", "content": dynamic_system},
@@ -92,7 +96,13 @@ class AgentRunner:
                     iteration,
                 )
                 final_iteration = True
-            tools = None if final_iteration else self.registry.schemas(is_owner=ctx.is_owner)
+            tools = None
+            if not final_iteration:
+                tools = [
+                    schema
+                    for schema in self.registry.schemas(is_owner=ctx.is_owner)
+                    if schema["function"]["name"] not in excluded
+                ]
             self._shrink(messages)
 
             call_messages = messages
@@ -114,7 +124,10 @@ class AgentRunner:
             chat_started = time.monotonic()
             try:
                 chat = await self.llm.chat(
-                    call_messages, tools=tools, busy_notifier=busy_notifier
+                    call_messages,
+                    tools=tools,
+                    busy_notifier=busy_notifier,
+                    max_tokens=max_output_tokens,
                 )
             except LLMError as exc:
                 result.llm_seconds += time.monotonic() - chat_started
@@ -168,7 +181,7 @@ class AgentRunner:
                 # gather preserves the original order for the model.
                 tools_started = time.monotonic()
                 outputs = await asyncio.gather(
-                    *(self._execute_tool(ctx, tool_call) for tool_call in tool_calls)
+                    *(self._execute_tool(ctx, tool_call, excluded) for tool_call in tool_calls)
                 )
                 result.tool_seconds += time.monotonic() - tools_started
                 for tool_call, tool_output in zip(tool_calls, outputs, strict=True):
@@ -193,8 +206,12 @@ class AgentRunner:
             return result
 
     # ------------------------------------------------------------- internals
-    async def _execute_tool(self, ctx: Any, tool_call: Any) -> str:
+    async def _execute_tool(
+        self, ctx: Any, tool_call: Any, excluded: set[str] | None = None
+    ) -> str:
         name = tool_call.function.name
+        if excluded and name in excluded:
+            return _json({"error": f"Tool {name!r} is not available here."})
         tool = self.registry.get(name)
         if tool is None:
             return _json({"error": f"Unknown tool {name!r}."})

@@ -170,6 +170,17 @@ class Settings(BaseSettings):
     VOICE_MAX_CONCURRENCY: int = 1
     # Short spoken acknowledgement when called by name with nothing else.
     VOICE_WAKE_ONLY_REPLY: str = "Yeah?"
+    # Spoken replies are shorter than chat replies: a small token budget, and a
+    # hard trim to a couple of sentences before text-to-speech.
+    VOICE_MAX_OUTPUT_TOKENS: int = 320
+    VOICE_MAX_REPLY_CHARS: int = 320
+    VOICE_MAX_REPLY_SENTENCES: int = 2
+    # Tools hidden from the voice agent (slow, attachment-shaped or vision tools
+    # that make no sense spoken aloud).
+    VOICE_EXCLUDED_TOOLS: str = (
+        "generate_image,extract_video,recall_image,image_tag,image_untag,"
+        "describe_image,search_attachments,web_search"
+    )
     # Leave automatically after this many seconds alone in the channel.
     VOICE_LEAVE_WHEN_ALONE_SECONDS: float = 60.0
     # DeepSeek speech pricing (peak; off-peak is half).
@@ -246,6 +257,14 @@ class Settings(BaseSettings):
     @property
     def voice_wake_word_list(self) -> list[str]:
         return [part.strip() for part in (self.VOICE_WAKE_WORDS or "").split(",") if part.strip()]
+
+    @property
+    def voice_excluded_tool_set(self) -> set[str]:
+        return {
+            part.strip()
+            for part in (self.VOICE_EXCLUDED_TOOLS or "").split(",")
+            if part.strip()
+        }
 
     @property
     def db_path(self) -> Path:

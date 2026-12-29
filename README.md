@@ -204,6 +204,8 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `VOICE_TTS_FORMAT` | `pcm` | DeepSeek TTS output: raw 24 kHz mono PCM. |
 | `VOICE_TIMEOUT_SECONDS` / `VOICE_MAX_CONCURRENCY` | `30` / `1` | Speech API call limits. |
 | `VOICE_WAKE_ONLY_REPLY` | `Yeah?` | Spoken acknowledgement when called by name alone. |
+| `VOICE_MAX_OUTPUT_TOKENS` / `VOICE_MAX_REPLY_CHARS` / `VOICE_MAX_REPLY_SENTENCES` | `320` / `320` / `2` | Spoken replies: token budget, then a hard trim to a couple of short sentences. |
+| `VOICE_EXCLUDED_TOOLS` | `generate_image,extract_video,…` | Tools hidden from the voice agent (slow or attachment/vision tools). |
 | `VOICE_LEAVE_WHEN_ALONE_SECONDS` | `60` | Leave after being alone in the channel (0 disables). |
 | `PRICE_DEEPSEEK_ASR_PER_HOUR` | `0.116` | DeepSeek ASR (peak rate; off-peak is half). |
 | `PRICE_DEEPSEEK_TTS_PER_10K_CHARS` | `0.45` | DeepSeek TTS per 10,000 billed characters (peak). |
@@ -290,6 +292,14 @@ The bot's own speech is not echoed back to it; transcripts are stored in the
 `voice_transcripts` table (not in `messages`). Voice turns count toward the
 existing per-user daily request limit and daily budget, and their ASR/TTS cost
 is logged in `usage_log` as `voice_asr` / `voice_tts`.
+
+Voice replies are deliberately speech-shaped rather than chat-shaped: the voice
+addendum overrides the markdown OUTPUT RULES (one or two spoken sentences, no
+lists/markdown/emoji/links/citations), the call runs with a smaller output token
+budget, image/video/web tools are hidden (`VOICE_EXCLUDED_TOOLS`), and every
+reply passes through `speakable_text()` which flattens any list lines, strips
+markup, and trims to `VOICE_MAX_REPLY_SENTENCES` / `VOICE_MAX_REPLY_CHARS`
+before TTS.
 
 Requirements: `discord.py[voice]>=2.7` (PyNaCl + davey), a voice-receive library
 (`discord-ext-voice-recv`), plus `ffmpeg` and `libopus0` in the container (the

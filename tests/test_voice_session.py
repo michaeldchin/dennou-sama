@@ -130,3 +130,49 @@ def test_closed_session_ignores_late_audio(settings: Any) -> None:
     session._closed = True
     session._on_pcm(7, FRAME)
     assert session._speech_epoch == 0
+
+
+class _FakeRunner:
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+        self.calls: list[dict[str, Any]] = []
+
+    async def run(self, ctx: Any, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            text=self.reply,
+            error=None,
+            calls=1,
+            tool_calls=0,
+            prompt_tokens=1,
+            completion_tokens=1,
+            cached_tokens=0,
+            cost_usd=0.0,
+        )
+
+
+async def test_voice_agent_uses_spoken_budget_and_trims_chatty_replies(settings: Any) -> None:
+    session = _make_session(settings)
+    session.bot.runner = _FakeRunner(
+        "Here are the steps:\n- first\n- second\n- third. "
+        "Then this sentence. And another one!"
+    )
+
+    async def _dynamic(ctx: Any) -> str:
+        return "dynamic"
+
+    session._build_dynamic_system = _dynamic  # type: ignore[method-assign]
+    reply = await session._ask_agent(
+        SimpleNamespace(), SimpleNamespace(id=2), VoiceDecision(True, "wake", text="how")
+    )
+
+    kwargs = session.bot.runner.calls[0]
+    assert kwargs["kind"] == "voice"
+    assert kwargs["max_output_tokens"] == settings.VOICE_MAX_OUTPUT_TOKENS
+    assert kwargs["excluded_tools"] == settings.voice_excluded_tool_set
+
+    # The chatty markdown/list reply is flattened and cut to spoken form.
+    assert "\n" not in reply
+    assert "- " not in reply
+    assert len(reply) <= settings.VOICE_MAX_REPLY_CHARS
+    assert "Then this sentence" not in reply
