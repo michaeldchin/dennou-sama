@@ -178,7 +178,13 @@ class BotApp(commands.Bot):
             try:
                 self.tree.copy_global_to(guild=guild)
                 synced = await self.tree.sync(guild=guild)
-                logger.info("Synced %d slash commands to guild %s", len(synced), guild.id)
+                names = ", ".join(sorted(command.name for command in synced))
+                logger.info(
+                    "Synced %d slash commands to guild %s: %s",
+                    len(synced),
+                    guild.id,
+                    names,
+                )
             except discord.HTTPException:
                 logger.exception("Failed to sync commands to guild %s", guild.id)
 

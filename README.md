@@ -261,7 +261,8 @@ Owner only (ephemeral):
 Mention the bot (or reply to one of its messages) for the LLM agent. Example
 prompts are in `/help`.
 
-Owner only, voice (needs `VOICE_ENABLED=true`):
+Owner only, voice (`/voice` is always present and reports when voice is disabled
+until `VOICE_ENABLED=true`):
 
 - `/voice join` — join your current voice channel and listen
 - `/voice leave` — leave the voice channel

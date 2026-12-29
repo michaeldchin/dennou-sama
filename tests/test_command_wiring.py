@@ -142,14 +142,18 @@ async def test_refresh_links_command_registered(settings, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_voice_commands_registered_only_when_enabled(settings, tmp_path):
+async def test_voice_commands_always_registered(settings, tmp_path):
     from bot.client import BotApp
 
     app = BotApp(settings.model_copy(update={"DB_PATH": str(tmp_path / "voice-off.db")}))
     await app.setup_hook()
     try:
-        assert app.tree.get_command("voice") is None
+        # /voice is always registered so it is discoverable; it reports disabled.
         assert app.voice.enabled is False
+        group = app.tree.get_command("voice")
+        assert group is not None
+        assert {command.name for command in group.commands} == {"join", "leave", "status"}
+        assert "disabled" in (await app.voice.status()).lower()
     finally:
         await app.close()
 
@@ -160,10 +164,7 @@ async def test_voice_commands_registered_only_when_enabled(settings, tmp_path):
     await app.setup_hook()
     try:
         assert app.voice.enabled is True
-        group = app.tree.get_command("voice")
-        assert group is not None
-        assert {command.name for command in group.commands} == {"join", "leave", "status"}
-        detail = await app.voice.status()
-        assert "Not connected" in detail
+        assert app.tree.get_command("voice") is not None
+        assert "Not connected" in await app.voice.status()
     finally:
         await app.close()

@@ -719,6 +719,11 @@ class VoiceManager:
         await session.close(reason=reason)
 
     async def status(self) -> str:
+        if not self.enabled:
+            return (
+                "Voice is disabled. Set VOICE_ENABLED=true and DEEPSEEK_API_KEY "
+                "in the bot's .env, then redeploy."
+            )
         session = self.session
         if session is None or session.closed:
             return "Not connected. Join a voice channel and run `/voice join`."

@@ -74,7 +74,10 @@ def setup(bot: Any) -> None:
             return
         manager = getattr(bot, "voice", None)
         if manager is None:
-            await interaction.response.send_message("Voice is disabled.", ephemeral=True)
+            await interaction.response.send_message(
+                "Voice is disabled. Set VOICE_ENABLED=true and DEEPSEEK_API_KEY first.",
+                ephemeral=True,
+            )
             return
         await interaction.response.send_message(await manager.status(), ephemeral=True)
 
