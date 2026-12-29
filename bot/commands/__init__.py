@@ -18,6 +18,13 @@ async def setup_commands(bot: Any) -> None:
     admin.setup(bot)
     if getattr(bot.settings, "voice_enabled", False):
         voice.setup(bot)
+        logger.info("Voice commands registered (/voice join|leave|status)")
+    else:
+        logger.info(
+            "Voice commands NOT registered (VOICE_ENABLED=%s, DEEPSEEK_API_KEY=%s)",
+            bool(getattr(bot.settings, "VOICE_ENABLED", False)),
+            bool(str(getattr(bot.settings, "DEEPSEEK_API_KEY", "") or "").strip()),
+        )
 
     for command in bot.features.commands():
         bot.tree.add_command(command)
