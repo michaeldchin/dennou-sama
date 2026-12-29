@@ -400,8 +400,8 @@ def setup(bot: Any) -> None:
     @gemini.command(
         name="image-thinking",
         description=(
-            "Show or set the Gemini image-generation thinking level "
-            "(minimal/medium/high/default; independent of vision)."
+            "Show or set the Gemini image thinking level "
+            "(minimal/medium/high/default, separate from vision)."
         ),
     )
     @OWNER_ONLY

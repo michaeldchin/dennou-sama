@@ -142,6 +142,36 @@ async def test_refresh_links_command_registered(settings, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_all_command_descriptions_fit_discord_limits(settings, tmp_path):
+    """Discord rejects the whole sync if any description exceeds 100 chars."""
+    from bot.client import BotApp
+
+    app = BotApp(settings.model_copy(update={"DB_PATH": str(tmp_path / "desc.db")}))
+    await app.setup_hook()
+    try:
+        too_long: list[tuple[str, int]] = []
+        for command in app.tree.walk_commands():
+            description = command.description or ""
+            if len(description) > 100:
+                too_long.append((command.qualified_name, len(description)))
+            if len(command.name) > 32:
+                too_long.append((command.qualified_name, len(command.name)))
+            for param in getattr(command, "parameters", []) or []:
+                param_description = param.description or ""
+                if len(param_description) > 100:
+                    too_long.append(
+                        (f"{command.qualified_name}:{param.name}", len(param_description))
+                    )
+                if len(param.name) > 32:
+                    too_long.append(
+                        (f"{command.qualified_name}:{param.name}", len(param.name))
+                    )
+        assert too_long == []
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
 async def test_voice_commands_always_registered(settings, tmp_path):
     from bot.client import BotApp
 
