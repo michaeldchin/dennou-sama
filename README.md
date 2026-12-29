@@ -38,6 +38,11 @@ digests, and cost controls.
   request/reply message's attachments and embeds, resolves Twitter/X links to
   direct video URLs via fxtwitter/vxtwitter, downloads the video transiently,
   and re-uploads it as an attachment to its reply.
+- **Discord voice (optional, off by default)**: `/voice join` brings the bot
+  into a voice channel. It listens, wakes on its name ("Dennou ..."), keeps up
+  with the conversation until it dies, and answers out loud. Speech recognition
+  and text-to-speech are DeepSeek's own speech APIs; the same brain, tools,
+  history, gate and budget apply.
 - **Identity resolution**: usernames, display names, nicknames, past nicknames,
   and manual aliases (real first names) across the whole roster.
 - **Assistant features**: shared calendar (with RRULE recurrence), reminders,
@@ -68,7 +73,7 @@ are **not implemented by default**. The extension points are in place under
    - Scopes: `bot`, `applications.commands`
    - Permissions: View Channels, Read Message History, Send Messages, Send
      Messages in Threads, **Attach Files**, Embed Links, Add Reactions, Use
-     Slash Commands.
+     Slash Commands. For `/voice` also add **Connect** and **Speak**.
 5. Invite it and give its role read access to every channel it should learn from.
 6. Get your numeric user id: Discord Settings → Advanced → Developer Mode ON,
    then right-click your name → **Copy User ID**.
@@ -186,6 +191,22 @@ All values live in `.env` (see `.env.example`). Key settings:
 | `GEMINI_SEARCH_TIMEOUT_SECONDS` | `30` | Per-call web search timeout. |
 | `WEB_SEARCH_MAX_CONCURRENCY` | `2` | Concurrent Gemini web search calls. |
 | `PRICE_GEMINI_SEARCH_PER_QUERY_USD` | `0.014` | Per-search-query grounding estimate for Gemini 3+ spend tracking. |
+| `VOICE_ENABLED` | `false` | Enable Discord voice (`/voice join`). Needs `DEEPSEEK_API_KEY` and the voice dependencies. |
+| `VOICE_WAKE_WORDS` | `dennou,dennou sama,dennou-sama,denno,dennō,でんのう,電脳` | Comma-separated wake words, fuzzy-matched on the transcript. |
+| `VOICE_ENGAGED_IDLE_SECONDS` | `90` | Silence that ends an engaged conversation; the wake word is needed again. |
+| `VOICE_ENDPOINT_SILENCE_SECONDS` | `1.2` | Silence that ends one spoken utterance before ASR. |
+| `VOICE_REPLY_HOLD_SECONDS` | `1.2` | Wait before answering; speech during the hold means a human took the turn. |
+| `VOICE_MIN_UTTERANCE_SECONDS` / `VOICE_MAX_UTTERANCE_SECONDS` | `0.4` / `30` | Drop blips; cut monologues. |
+| `VOICE_MAX_REPLIES_PER_MINUTE` / `VOICE_MAX_FOLLOWUP_REPLIES` | `4` / `2` | Reply pacing while engaged. |
+| `VOICE_FOLLOWUP_WINDOW_SECONDS` | `20` | "Bot spoke recently" window for automatic follow-up replies. |
+| `VOICE_SESSION_MAX_REPLIES` | `40` | Hard cap on spoken answers per session. |
+| `VOICE_TTS_VOICE` | `stella` | DeepSeek TTS voice: `stella` (female) or `tide` (male). |
+| `VOICE_TTS_FORMAT` | `pcm` | DeepSeek TTS output: raw 24 kHz mono PCM. |
+| `VOICE_TIMEOUT_SECONDS` / `VOICE_MAX_CONCURRENCY` | `30` / `1` | Speech API call limits. |
+| `VOICE_WAKE_ONLY_REPLY` | `Yeah?` | Spoken acknowledgement when called by name alone. |
+| `VOICE_LEAVE_WHEN_ALONE_SECONDS` | `60` | Leave after being alone in the channel (0 disables). |
+| `PRICE_DEEPSEEK_ASR_PER_HOUR` | `0.116` | DeepSeek ASR (peak rate; off-peak is half). |
+| `PRICE_DEEPSEEK_TTS_PER_10K_CHARS` | `0.45` | DeepSeek TTS per 10,000 billed characters (peak). |
 | `FEATURES_ENABLED` | empty | Comma list of optional features (none implemented yet). |
 | `DIGEST_ENABLED` | `true` | Nightly daily digests. |
 | `DIGEST_HOUR_LOCAL` / `DIGEST_MINUTE_LOCAL` | `3` / `30` | Digest job time. |
@@ -237,6 +258,45 @@ Owner only (ephemeral):
 
 Mention the bot (or reply to one of its messages) for the LLM agent. Example
 prompts are in `/help`.
+
+Owner only, voice (needs `VOICE_ENABLED=true`):
+
+- `/voice join` — join your current voice channel and listen
+- `/voice leave` — leave the voice channel
+- `/voice status` — session state, replies used, utterance counts
+
+---
+
+## Voice (Discord voice channel)
+
+The bot joins the voice channel **undeafened** (deafened bots hear nothing) and
+assembles per-speaker audio on silence. Each utterance is transcribed by the
+DeepSeek speech API (`POST /v1/tools/asr`), fed to the normal agent (same
+persona, tools, scope, rate limit and budget), and answered through DeepSeek TTS
+(`POST /v1/tools/tts`) played back into the channel.
+
+Conversation flow:
+
+- **IDLE** — hears everything but only answers to a wake word
+  (`VOICE_WAKE_WORDS`, fuzzy-matched, any language).
+- **ENGAGED** — answers questions and direct continuations, stays quiet during
+  side chatter, waits briefly for a human to take the turn before speaking (and
+  stops talking if someone talks over it), and paces replies
+  (`VOICE_MAX_REPLIES_PER_MINUTE` / `VOICE_MAX_FOLLOWUP_REPLIES`).
+- After `VOICE_ENGAGED_IDLE_SECONDS` of silence (or `VOICE_SESSION_MAX_REPLIES`
+  answers) it goes back to IDLE and waits for its name again.
+
+The bot's own speech is not echoed back to it; transcripts are stored in the
+`voice_transcripts` table (not in `messages`). Voice turns count toward the
+existing per-user daily request limit and daily budget, and their ASR/TTS cost
+is logged in `usage_log` as `voice_asr` / `voice_tts`.
+
+Requirements: `discord.py[voice]>=2.7` (PyNaCl + davey), a voice-receive library
+(`discord-ext-voice-recv`), plus `ffmpeg` and `libopus0` in the container (the
+Dockerfile installs both). The bot needs **Connect** and, to talk, **Speak**
+permissions on the channel. A Live2D avatar (e.g. Momose Hiyori in AIRI) is not
+part of this process: screen-share it separately and keep it muted so the bot
+remains the only voice output.
 
 ---
 

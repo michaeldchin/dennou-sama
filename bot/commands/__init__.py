@@ -8,7 +8,7 @@ from typing import Any
 from discord import app_commands
 
 from ..db import repo_settings
-from . import admin, general
+from . import admin, general, voice
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 async def setup_commands(bot: Any) -> None:
     general.setup(bot)
     admin.setup(bot)
+    if getattr(bot.settings, "voice_enabled", False):
+        voice.setup(bot)
 
     for command in bot.features.commands():
         bot.tree.add_command(command)

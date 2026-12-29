@@ -44,14 +44,24 @@ async def log_usage(
 
 
 async def count_requests_between(
-    ex: Executor, user_id: int, start_iso: str, end_iso: str
+    ex: Executor,
+    user_id: int,
+    start_iso: str,
+    end_iso: str,
+    *,
+    kinds: tuple[str, ...] = ("chat", "voice"),
 ) -> int:
-    """Distinct chat requests (calls within one request share a request_id)."""
+    """Distinct requests (calls within one request share a request_id).
+
+    Voice turns count too: a spoken request is still a request.
+    """
+    kinds_list = [str(kind) for kind in kinds] or ["chat"]
+    placeholders = ",".join("?" for _ in kinds_list)
     value = await ex.scalar(
-        """SELECT COUNT(DISTINCT COALESCE(request_id, 'row:' || id))
+        f"""SELECT COUNT(DISTINCT COALESCE(request_id, 'row:' || id))
            FROM usage_log
-           WHERE user_id = ? AND kind = 'chat' AND ts >= ? AND ts < ?""",
-        (user_id, start_iso, end_iso),
+           WHERE user_id = ? AND kind IN ({placeholders}) AND ts >= ? AND ts < ?""",
+        (user_id, *kinds_list, start_iso, end_iso),
     )
     return int(value or 0)
 

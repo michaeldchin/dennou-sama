@@ -139,3 +139,31 @@ async def test_refresh_links_command_registered(settings, tmp_path):
         assert app.registry.get("web_search") is not None
     finally:
         await app.close()
+
+
+@pytest.mark.asyncio
+async def test_voice_commands_registered_only_when_enabled(settings, tmp_path):
+    from bot.client import BotApp
+
+    app = BotApp(settings.model_copy(update={"DB_PATH": str(tmp_path / "voice-off.db")}))
+    await app.setup_hook()
+    try:
+        assert app.tree.get_command("voice") is None
+        assert app.voice.enabled is False
+    finally:
+        await app.close()
+
+    enabled = settings.model_copy(
+        update={"DB_PATH": str(tmp_path / "voice-on.db"), "VOICE_ENABLED": True}
+    )
+    app = BotApp(enabled)
+    await app.setup_hook()
+    try:
+        assert app.voice.enabled is True
+        group = app.tree.get_command("voice")
+        assert group is not None
+        assert {command.name for command in group.commands} == {"join", "leave", "status"}
+        detail = await app.voice.status()
+        assert "Not connected" in detail
+    finally:
+        await app.close()

@@ -33,6 +33,7 @@ from .monitor import BalanceMonitor
 from .scheduler import BotScheduler
 from .timeutil import now_iso
 from .vision import VisionService
+from .voice.session import VoiceManager
 from .web_search import WebSearchService
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,8 @@ class BotApp(commands.Bot):
         self.image_gen = ImageGenerationService(settings, self.db)
         self.web_search = WebSearchService(settings, self.db)
         self.gemini_spend = GeminiSpendMonitor(self)
+        # Voice (Discord voice channel) is created but inert unless VOICE_ENABLED.
+        self.voice = VoiceManager(self)
 
         self.owner_dm_channel_id: int | None = None
         self._initial_sync_done = False
@@ -159,6 +162,7 @@ class BotApp(commands.Bot):
             await self.vision.close()
             await self.image_gen.close()
             await self.web_search.close()
+            await self.voice.close()
             await self.db.close()
         except Exception:  # noqa: BLE001
             logger.exception("Error during shutdown")
