@@ -206,8 +206,16 @@ class VoiceSession:
         self._alone_since: float | None = None
         self._leaving = False
         self._dave_logged = False
+        self._dave_not_ready_logged = False
+        self._dave_errors = 0
+        self._no_audio_warned = False
+        self._started_at = time.monotonic()
+        self._frames_by_user: set[int] = set()
+        self._decode_error_logs = 0
         self._closed = False
         self.stats: dict[str, int] = {
+            "frames": 0,
+            "decode_errors": 0,
             "utterances": 0,
             "transcribed": 0,
             "answered": 0,
@@ -252,6 +260,22 @@ class VoiceSession:
                 await me.edit(deafen=False, mute=False)
 
         session = self
+
+        # The library logs dropped packets (unknown ssrc, etc.) at INFO under
+        # "discord", which the bot configures to WARNING; surface them here.
+        logging.getLogger("discord.ext.voice_recv").setLevel(logging.INFO)
+
+        async def _log_speaking(member: Any, ssrc: int, state: Any) -> None:
+            logger.info(
+                "Voice speaking: member=%s ssrc=%s state=%s",
+                getattr(member, "display_name", None) or member or "?",
+                ssrc,
+                getattr(state, "name", state),
+            )
+
+        self.voice_client.add_listener(
+            _log_speaking, name="on_voice_member_speaking_state"
+        )
 
         class _DecodingSink(voice_recv.AudioSink):
             """Raw-opus sink: DAVE decrypt + opus decode, dropping bad frames.
@@ -335,6 +359,14 @@ class VoiceSession:
         payload = getattr(data, "opus", None)
         if not payload:
             return
+        self.stats["frames"] += 1
+        if user_id not in self._frames_by_user:
+            self._frames_by_user.add(user_id)
+            logger.info(
+                "Voice receive: first audio frame from user=%s (%d bytes)",
+                user_id,
+                len(payload),
+            )
         payload = self._decrypt_dave(user_id, payload)
         if not payload:
             return
@@ -345,8 +377,16 @@ class VoiceSession:
             decoders[user_id] = decoder
         try:
             pcm = decoder.decode(payload, fec=False)
-        except discord.opus.OpusError:
-            logger.debug("Dropped undecodable voice packet from user=%s", user_id)
+        except discord.opus.OpusError as exc:
+            self.stats["decode_errors"] += 1
+            if self._decode_error_logs < 5:
+                self._decode_error_logs += 1
+                logger.warning(
+                    "Voice receive: undecodable opus frame from user=%s (%d bytes): %s",
+                    user_id,
+                    len(payload),
+                    exc,
+                )
             return
         if not pcm:
             return
@@ -367,7 +407,15 @@ class VoiceSession:
     def _decrypt_dave(self, user_id: int, payload: bytes) -> bytes:
         """Undo DAVE end-to-end encryption when the session is active."""
         session = self._dave_session()
-        if session is None or not getattr(session, "ready", False):
+        if session is None:
+            return payload
+        if not getattr(session, "ready", False):
+            if not self._dave_not_ready_logged:
+                self._dave_not_ready_logged = True
+                logger.info(
+                    "Voice receive: DAVE session present but not ready; "
+                    "trying plain opus"
+                )
             return payload
         try:
             import davey
@@ -375,7 +423,14 @@ class VoiceSession:
             return payload
         try:
             plain = session.decrypt(user_id, davey.MediaType.audio, payload)
-        except Exception:  # noqa: BLE001 - plaintext passthrough or a bad frame
+        except Exception as exc:  # noqa: BLE001 - plaintext passthrough or bad frame
+            self._dave_errors += 1
+            if self._dave_errors <= 5:
+                logger.warning(
+                    "Voice receive: DAVE decrypt failed for user=%s: %s",
+                    user_id,
+                    exc,
+                )
             return payload
         return plain or payload
 
@@ -415,12 +470,28 @@ class VoiceSession:
                     )
                 if not self._dave_logged:
                     dave = self._dave_session()
-                    if dave is not None and getattr(dave, "ready", False):
+                    if dave is not None:
                         self._dave_logged = True
                         logger.info(
-                            "Voice session %s: DAVE end-to-end encryption active; "
-                            "decrypting received audio",
+                            "Voice session %s: DAVE session present "
+                            "(ready=%s, protocol=%s)",
                             self.session_id,
+                            bool(getattr(dave, "ready", False)),
+                            getattr(dave, "protocol_version", "?"),
+                        )
+                if self.stats["frames"] == 0 and not self._no_audio_warned:
+                    elapsed = time.monotonic() - self._started_at
+                    if elapsed > 8.0:
+                        self._no_audio_warned = True
+                        vc = self.voice_client
+                        mapped = len(getattr(vc, "_ssrc_to_id", None) or {})
+                        logger.warning(
+                            "Voice receive: no audio frames in %.0fs "
+                            "(mapped_streams=%d, listening=%s, dave=%s)",
+                            elapsed,
+                            mapped,
+                            bool(vc is not None and getattr(vc, "is_listening", lambda: False)()),
+                            self._dave_session() is not None,
                         )
                 vc = self.voice_client
                 if vc is None or not vc.is_connected():
@@ -812,6 +883,7 @@ class VoiceManager:
         return (
             f"Connected to **{session.channel.name}** — {mode}. "
             f"Replies: {session.replies}/{self.settings.VOICE_SESSION_MAX_REPLIES}; "
+            f"frames {session.stats['frames']} (decode errors {session.stats['decode_errors']}), "
             f"heard {session.stats['utterances']} utterance(s), "
             f"answered {session.stats['answered']}, skipped {session.stats['skipped']}."
         )
