@@ -8,7 +8,7 @@ from typing import Any
 from discord import app_commands
 
 from ..db import repo_settings
-from . import admin, general, voice
+from . import admin, general
 
 logger = logging.getLogger(__name__)
 
@@ -16,16 +16,6 @@ logger = logging.getLogger(__name__)
 async def setup_commands(bot: Any) -> None:
     general.setup(bot)
     admin.setup(bot)
-    # Always register /voice so it is discoverable; the command itself reports
-    # when voice is disabled (VOICE_ENABLED / DEEPSEEK_API_KEY missing).
-    voice.setup(bot)
-    logger.info(
-        "Voice commands registered (/voice join|leave|status); enabled=%s "
-        "(VOICE_ENABLED=%s, DEEPSEEK_API_KEY=%s)",
-        bool(getattr(bot.settings, "voice_enabled", False)),
-        bool(getattr(bot.settings, "VOICE_ENABLED", False)),
-        bool(str(getattr(bot.settings, "DEEPSEEK_API_KEY", "") or "").strip()),
-    )
 
     for command in bot.features.commands():
         bot.tree.add_command(command)

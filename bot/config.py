@@ -137,57 +137,6 @@ class Settings(BaseSettings):
     # monthly free allowance (not modeled locally; conservative by default).
     PRICE_GEMINI_SEARCH_PER_QUERY_USD: float = 0.014
 
-    # Voice (Discord voice channel + DeepSeek speech) ------------------------
-    # Off by default. Needs VOICE_ENABLED=true and DEEPSEEK_API_KEY; ASR/TTS
-    # use the same DeepSeek base URL and key as the chat model.
-    VOICE_ENABLED: bool = False
-    # Comma-separated phrases (any language). Fuzzy-matched against transcripts.
-    VOICE_WAKE_WORDS: str = (
-        "dennou,dennou sama,dennou-sama,denno,dennō,でんのう,電脳"
-    )
-    # Silence after the last human speech before an ENGAGED conversation ends
-    # and the bot waits to be called by name again.
-    VOICE_ENGAGED_IDLE_SECONDS: float = 90.0
-    # Silence that ends one spoken utterance (what gets sent to ASR).
-    VOICE_ENDPOINT_SILENCE_SECONDS: float = 1.2
-    # Delay before answering a finished utterance; if a human starts talking
-    # in this window they took the turn and the bot stays quiet.
-    VOICE_REPLY_HOLD_SECONDS: float = 1.2
-    VOICE_MIN_UTTERANCE_SECONDS: float = 0.4
-    VOICE_MAX_UTTERANCE_SECONDS: float = 30.0
-    # Reply pacing while ENGAGED.
-    VOICE_MAX_REPLIES_PER_MINUTE: int = 4
-    # Automatic replies to an ongoing thread (no name, no question) before the
-    # bot waits to be addressed again.
-    VOICE_MAX_FOLLOWUP_REPLIES: int = 2
-    VOICE_FOLLOWUP_WINDOW_SECONDS: float = 20.0
-    # Hard cap on spoken answers per voice session.
-    VOICE_SESSION_MAX_REPLIES: int = 40
-    # DeepSeek TTS: stella (female, default) or tide (male).
-    VOICE_TTS_VOICE: str = "stella"
-    VOICE_TTS_FORMAT: str = "pcm"
-    VOICE_TIMEOUT_SECONDS: float = 30.0
-    VOICE_MAX_CONCURRENCY: int = 1
-    # Short spoken acknowledgement when called by name with nothing else.
-    VOICE_WAKE_ONLY_REPLY: str = "Yeah?"
-    # Spoken replies are shorter than chat replies: a small token budget, and a
-    # hard trim to a couple of sentences before text-to-speech.
-    VOICE_MAX_OUTPUT_TOKENS: int = 320
-    VOICE_MAX_REPLY_CHARS: int = 320
-    VOICE_MAX_REPLY_SENTENCES: int = 2
-    # Tools hidden from the voice agent (slow, attachment-shaped or vision tools
-    # that make no sense spoken aloud).
-    VOICE_EXCLUDED_TOOLS: str = (
-        "generate_image,extract_video,recall_image,image_tag,image_untag,"
-        "describe_image,search_attachments,web_search"
-    )
-    # Leave automatically after this many seconds alone in the channel.
-    VOICE_LEAVE_WHEN_ALONE_SECONDS: float = 60.0
-    # DeepSeek speech pricing (peak; off-peak is half).
-    # ASR: $0.116 / hour of audio. TTS: $0.45 / 10,000 billed characters.
-    PRICE_DEEPSEEK_ASR_PER_HOUR: float = 0.116
-    PRICE_DEEPSEEK_TTS_PER_10K_CHARS: float = 0.45
-
     # Features ---------------------------------------------------------------
     FEATURES_ENABLED: str = ""
 
@@ -248,23 +197,6 @@ class Settings(BaseSettings):
     def web_search_enabled(self) -> bool:
         """True when live web search is enabled and configured."""
         return bool(self.WEB_SEARCH_ENABLED and (self.GEMINI_API_KEY or "").strip())
-
-    @property
-    def voice_enabled(self) -> bool:
-        """True when Discord voice (with DeepSeek ASR/TTS) is enabled and configured."""
-        return bool(self.VOICE_ENABLED and (self.DEEPSEEK_API_KEY or "").strip())
-
-    @property
-    def voice_wake_word_list(self) -> list[str]:
-        return [part.strip() for part in (self.VOICE_WAKE_WORDS or "").split(",") if part.strip()]
-
-    @property
-    def voice_excluded_tool_set(self) -> set[str]:
-        return {
-            part.strip()
-            for part in (self.VOICE_EXCLUDED_TOOLS or "").split(",")
-            if part.strip()
-        }
 
     @property
     def db_path(self) -> Path:
@@ -335,16 +267,6 @@ class Settings(BaseSettings):
         query_cost = max(0, int(search_queries)) * self.PRICE_GEMINI_SEARCH_PER_QUERY_USD
         return round(token_cost + query_cost, 8)
 
-    def estimate_asr_cost_usd(self, duration_seconds: float) -> float:
-        """Estimate USD cost of a DeepSeek ASR call from the audio duration."""
-        hours = max(0.0, float(duration_seconds or 0.0)) / 3600.0
-        return round(hours * self.PRICE_DEEPSEEK_ASR_PER_HOUR, 8)
-
-    def estimate_tts_cost_usd(self, text: str) -> float:
-        """Estimate USD cost of a DeepSeek TTS call from the text's billed length."""
-        chars = tts_billed_chars(text)
-        return round(chars / 10_000 * self.PRICE_DEEPSEEK_TTS_PER_10K_CHARS, 8)
-
     def validate_runtime(self) -> list[str]:
         """Return a list of human-readable problems with the configuration."""
         problems: list[str] = []
@@ -365,21 +287,6 @@ class Settings(BaseSettings):
 
 def _split_csv(value: str) -> list[str]:
     return [part.strip() for part in (value or "").split(",") if part.strip()]
-
-
-def _is_cjk_ideograph(char: str) -> bool:
-    code = ord(char)
-    return (
-        0x3400 <= code <= 0x4DBF
-        or 0x4E00 <= code <= 0x9FFF
-        or 0xF900 <= code <= 0xFAFF
-        or 0x20000 <= code <= 0x2A6DF
-    )
-
-
-def tts_billed_chars(text: str) -> int:
-    """DeepSeek TTS bills a CJK ideograph as 2 characters and anything else as 1."""
-    return sum(2 if _is_cjk_ideograph(char) else 1 for char in (text or ""))
 
 
 @lru_cache(maxsize=1)

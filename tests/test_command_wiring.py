@@ -169,32 +169,3 @@ async def test_all_command_descriptions_fit_discord_limits(settings, tmp_path):
         assert too_long == []
     finally:
         await app.close()
-
-
-@pytest.mark.asyncio
-async def test_voice_commands_always_registered(settings, tmp_path):
-    from bot.client import BotApp
-
-    app = BotApp(settings.model_copy(update={"DB_PATH": str(tmp_path / "voice-off.db")}))
-    await app.setup_hook()
-    try:
-        # /voice is always registered so it is discoverable; it reports disabled.
-        assert app.voice.enabled is False
-        group = app.tree.get_command("voice")
-        assert group is not None
-        assert {command.name for command in group.commands} == {"join", "leave", "status"}
-        assert "disabled" in (await app.voice.status()).lower()
-    finally:
-        await app.close()
-
-    enabled = settings.model_copy(
-        update={"DB_PATH": str(tmp_path / "voice-on.db"), "VOICE_ENABLED": True}
-    )
-    app = BotApp(enabled)
-    await app.setup_hook()
-    try:
-        assert app.voice.enabled is True
-        assert app.tree.get_command("voice") is not None
-        assert "Not connected" in await app.voice.status()
-    finally:
-        await app.close()

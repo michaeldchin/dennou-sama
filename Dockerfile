@@ -6,12 +6,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# ffmpeg transcodes TTS PCM for Discord voice; libopus0 encodes it and decodes
-# received voice audio.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg libopus0 \
-    && rm -rf /var/lib/apt/lists/*
-
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 

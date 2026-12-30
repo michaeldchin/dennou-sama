@@ -1,8 +1,6 @@
 # Runtime dependencies for the Discord AI bot.
 # Keep versions pinned ish (>= lower bound) so rebuilds stay reproducible enough.
-discord.py[voice]>=2.7,<3
-# Voice receive for /voice (discord-ext-voice-recv ships prereleases only).
-discord-ext-voice-recv>=0.5.1a170,<0.6
+discord.py>=2.4,<3
 openai>=1.40,<3
 aiosqlite>=0.20,<1
 APScheduler>=3.10,<4
