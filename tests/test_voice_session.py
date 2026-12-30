@@ -6,6 +6,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
+import discord
 from bot.voice.dialog import VoiceDecision
 from bot.voice.session import VoiceSession
 
@@ -149,6 +150,121 @@ class _FakeRunner:
             cached_tokens=0,
             cost_usd=0.0,
         )
+
+
+def _opus_error() -> discord.opus.OpusError:
+    """Build an OpusError without needing libopus loaded (its __init__ uses it)."""
+    error = discord.opus.OpusError.__new__(discord.opus.OpusError)
+    error.code = 4
+    BaseException.__init__(error, "corrupted stream")
+    return error
+
+
+class _FakeDecoder:
+    """Stand-in for discord.opus.Decoder: valid frames return fixed PCM."""
+
+    def decode(self, data: Any, *, fec: bool = False) -> bytes:
+        if data == b"bad":
+            raise _opus_error()
+        return b"\x01\x00" * 10
+
+
+async def test_voice_frame_decodes_and_dispatches(settings: Any, monkeypatch: Any) -> None:
+    session = _make_session(settings)
+    session._loop = asyncio.get_running_loop()
+    monkeypatch.setattr(discord.opus, "Decoder", lambda: _FakeDecoder())
+    seen: list[tuple[int, bytes]] = []
+    session._on_pcm = lambda uid, pcm: seen.append((uid, pcm))  # type: ignore[method-assign]
+
+    data = SimpleNamespace(opus=b"good", source=SimpleNamespace(id=42))
+    session._handle_voice_frame(SimpleNamespace(id=42), data, {})
+    await asyncio.sleep(0)
+
+    assert seen == [(42, b"\x01\x00" * 10)]
+
+
+async def test_voice_frame_drops_corrupt_packet_without_crashing(
+    settings: Any, monkeypatch: Any
+) -> None:
+    session = _make_session(settings)
+    session._loop = asyncio.get_running_loop()
+    monkeypatch.setattr(discord.opus, "Decoder", lambda: _FakeDecoder())
+    seen: list[tuple[int, bytes]] = []
+    session._on_pcm = lambda uid, pcm: seen.append((uid, pcm))  # type: ignore[method-assign]
+
+    bad = SimpleNamespace(opus=b"bad", source=SimpleNamespace(id=42))
+    session._handle_voice_frame(SimpleNamespace(id=42), bad, {})
+    await asyncio.sleep(0)
+
+    # A damaged frame is skipped; the receive loop keeps running.
+    assert seen == []
+    good = SimpleNamespace(opus=b"good", source=SimpleNamespace(id=42))
+    session._handle_voice_frame(SimpleNamespace(id=42), good, {})
+    await asyncio.sleep(0)
+    assert len(seen) == 1
+
+
+async def test_voice_frame_decrypts_dave_payload(
+    settings: Any, monkeypatch: Any
+) -> None:
+    session = _make_session(settings)
+    session._loop = asyncio.get_running_loop()
+    monkeypatch.setattr(discord.opus, "Decoder", lambda: _FakeDecoder())
+
+    class _FakeDave:
+        ready = True
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[int, Any, bytes]] = []
+
+        def decrypt(self, user_id: int, media_type: Any, payload: bytes) -> bytes:
+            self.calls.append((user_id, media_type, payload))
+            return b"good"
+
+    dave = _FakeDave()
+    session.voice_client = SimpleNamespace(
+        _connection=SimpleNamespace(dave_session=dave)
+    )
+    seen: list[tuple[int, bytes]] = []
+    session._on_pcm = lambda uid, pcm: seen.append((uid, pcm))  # type: ignore[method-assign]
+
+    data = SimpleNamespace(opus=b"cipher", source=SimpleNamespace(id=7))
+    session._handle_voice_frame(SimpleNamespace(id=7), data, {})
+    await asyncio.sleep(0)
+
+    assert dave.calls and dave.calls[0][0] == 7
+    assert dave.calls[0][2] == b"cipher"
+    assert seen == [(7, b"\x01\x00" * 10)]
+
+
+def test_decrypt_dave_falls_back_to_raw_on_failure(settings: Any) -> None:
+    session = _make_session(settings)
+
+    class _BrokenDave:
+        ready = True
+
+        def decrypt(self, user_id: int, media_type: Any, payload: bytes) -> bytes:
+            raise RuntimeError("missing key")
+
+    session.voice_client = SimpleNamespace(
+        _connection=SimpleNamespace(dave_session=_BrokenDave())
+    )
+    assert session._decrypt_dave(1, b"raw-opus") == b"raw-opus"
+
+
+def test_decrypt_dave_is_passthrough_when_session_not_ready(settings: Any) -> None:
+    session = _make_session(settings)
+
+    class _NotReady:
+        ready = False
+
+        def decrypt(self, *_: Any) -> bytes:  # pragma: no cover - must not run
+            raise AssertionError("decrypt must not be called before ready")
+
+    session.voice_client = SimpleNamespace(
+        _connection=SimpleNamespace(dave_session=_NotReady())
+    )
+    assert session._decrypt_dave(1, b"raw-opus") == b"raw-opus"
 
 
 async def test_voice_agent_uses_spoken_budget_and_trims_chatty_replies(settings: Any) -> None:

@@ -205,6 +205,7 @@ class VoiceSession:
         self._replies = 0
         self._alone_since: float | None = None
         self._leaving = False
+        self._dave_logged = False
         self._closed = False
         self.stats: dict[str, int] = {
             "utterances": 0,
@@ -250,8 +251,33 @@ class VoiceSession:
             with contextlib.suppress(Exception):
                 await me.edit(deafen=False, mute=False)
 
-        sink = voice_recv.BasicSink(self._sink_write, decode=True)
-        self.voice_client.listen(sink)
+        session = self
+
+        class _DecodingSink(voice_recv.AudioSink):
+            """Raw-opus sink: DAVE decrypt + opus decode, dropping bad frames.
+
+            ``discord-ext-voice-recv`` has no DAVE (E2EE) support and its router
+            stops on a decode error, so we take the raw opus frames and decode
+            them here instead.
+            """
+
+            def __init__(self) -> None:
+                super().__init__()
+                self._decoders: dict[int, Any] = {}
+
+            def wants_opus(self) -> bool:
+                return True
+
+            def write(self, user: Any, data: Any) -> None:
+                try:
+                    session._handle_voice_frame(user, data, self._decoders)
+                except Exception:  # noqa: BLE001 - never kill the receive thread
+                    logger.exception("Voice receive frame failed")
+
+            def cleanup(self) -> None:
+                self._decoders.clear()
+
+        self.voice_client.listen(_DecodingSink())
         self._ticker = loop.create_task(
             self._tick_loop(), name=f"voice-tick-{self.session_id}"
         )
@@ -296,20 +322,62 @@ class VoiceSession:
         )
 
     # ------------------------------------------------------------ audio input
-    def _sink_write(self, user: Any, data: Any) -> None:
-        """Called from the receiver thread; hop to the bot's event loop."""
-        if self._closed or self._loop is None:
+    def _handle_voice_frame(self, user: Any, data: Any, decoders: dict[int, Any]) -> None:
+        """Decode one received opus frame (called on the receiver thread)."""
+        if self._closed:
             return
-        pcm = getattr(data, "pcm", None)
-        if not pcm:
-            return
-        user_id = int(getattr(user, "id", 0) or 0)
+        source = getattr(data, "source", None) or user
+        user_id = int(
+            getattr(source, "id", 0) or getattr(user, "id", 0) or 0
+        )
         if not user_id:
             return
+        payload = getattr(data, "opus", None)
+        if not payload:
+            return
+        payload = self._decrypt_dave(user_id, payload)
+        if not payload:
+            return
+
+        decoder = decoders.get(user_id)
+        if decoder is None:
+            decoder = discord.opus.Decoder()
+            decoders[user_id] = decoder
         try:
-            self._loop.call_soon_threadsafe(self._on_pcm, user_id, bytes(pcm))
-        except RuntimeError:  # loop already closed during shutdown
-            pass
+            pcm = decoder.decode(payload, fec=False)
+        except discord.opus.OpusError:
+            logger.debug("Dropped undecodable voice packet from user=%s", user_id)
+            return
+        if not pcm:
+            return
+        loop = self._loop
+        if loop is None:
+            return
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(self._on_pcm, user_id, bytes(pcm))
+
+    def _dave_session(self) -> Any | None:
+        """The active DAVE (E2EE) MLS session, when the connection has one."""
+        vc = self.voice_client
+        if vc is None:
+            return None
+        connection = getattr(vc, "_connection", None)
+        return getattr(connection, "dave_session", None)
+
+    def _decrypt_dave(self, user_id: int, payload: bytes) -> bytes:
+        """Undo DAVE end-to-end encryption when the session is active."""
+        session = self._dave_session()
+        if session is None or not getattr(session, "ready", False):
+            return payload
+        try:
+            import davey
+        except Exception:  # noqa: BLE001 - davey is optional (E2EE voice only)
+            return payload
+        try:
+            plain = session.decrypt(user_id, davey.MediaType.audio, payload)
+        except Exception:  # noqa: BLE001 - plaintext passthrough or a bad frame
+            return payload
+        return plain or payload
 
     def _on_pcm(self, user_id: int, pcm: bytes) -> None:
         if self._closed:
@@ -345,6 +413,15 @@ class VoiceSession:
                         "Voice session %s: conversation went quiet; waiting for the wake word",
                         self.session_id,
                     )
+                if not self._dave_logged:
+                    dave = self._dave_session()
+                    if dave is not None and getattr(dave, "ready", False):
+                        self._dave_logged = True
+                        logger.info(
+                            "Voice session %s: DAVE end-to-end encryption active; "
+                            "decrypting received audio",
+                            self.session_id,
+                        )
                 vc = self.voice_client
                 if vc is None or not vc.is_connected():
                     self._spawn(self.manager.detach(self, "voice connection lost"))

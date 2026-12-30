@@ -309,6 +309,10 @@ permissions on the channel. A Live2D avatar (e.g. Momose Hiyori in AIRI) is not
 part of this process: screen-share it separately and keep it muted so the bot
 remains the only voice output.
 
+Received audio is decoded in our own sink: the connection's DAVE (end-to-end
+encryption) MLS session decrypts each frame before Opus decoding, and a damaged
+frame is dropped instead of killing the receive loop.
+
 ---
 
 ## Architecture
