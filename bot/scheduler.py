@@ -148,7 +148,9 @@ class BotScheduler:
         else:
             content = f"⏰ <@{user_id}> reminder: {row['text']}{suffix}"
             allowed = discord.AllowedMentions(
-                everyone=False, roles=False, users=[discord.Object(id=user_id)]
+                everyone=bool(row["mention_everyone"]),
+                roles=False,
+                users=[discord.Object(id=user_id)],
             )
         try:
             await asyncio.wait_for(
@@ -176,6 +178,7 @@ class BotScheduler:
                     due_at=next_due.isoformat(timespec="seconds"),
                     rrule=row["rrule"],
                     source_message_id=row["source_message_id"],
+                    mention_everyone=bool(row["mention_everyone"]),
                 )
         if next_due is not None and new_id is not None:
             await self.schedule_reminder(int(new_id))

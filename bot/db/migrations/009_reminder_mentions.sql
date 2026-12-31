@@ -1,0 +1,1 @@
+ALTER TABLE reminders ADD COLUMN mention_everyone INTEGER NOT NULL DEFAULT 0;

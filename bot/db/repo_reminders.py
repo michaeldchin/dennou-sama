@@ -24,13 +24,24 @@ async def create_reminder(
     due_at: str,
     rrule: str | None = None,
     source_message_id: int | None = None,
+    mention_everyone: bool = False,
 ) -> int:
     cursor = await ex.execute(
         """INSERT INTO reminders
              (scope_id, user_id, channel_id, text, due_at, rrule, status, created_at,
-              source_message_id)
-           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
-        (scope_id, user_id, channel_id, text, due_at, rrule, now_iso(), source_message_id),
+              source_message_id, mention_everyone)
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)""",
+        (
+            scope_id,
+            user_id,
+            channel_id,
+            text,
+            due_at,
+            rrule,
+            now_iso(),
+            source_message_id,
+            int(bool(mention_everyone)),
+        ),
     )
     return int(cursor.lastrowid or 0)
 
